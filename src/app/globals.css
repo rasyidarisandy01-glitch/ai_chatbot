@@ -1,6 +1,14 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
+  --background: #fafafa;
+  --foreground: #18181b;
+  color-scheme: light;
+}
+
+:root.dark {
   --background: #09090b;
   --foreground: #f4f4f5;
   color-scheme: dark;
@@ -18,7 +26,6 @@ body {
   color: var(--foreground);
 }
 
-/* Subtle dark scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -35,4 +42,172 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #3f3f46;
+}
+
+html:not(.dark) ::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+}
+
+html:not(.dark) ::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+html:not(.dark) ::selection {
+  background: #bfdbfe;
+  color: #1e3a8a;
+}
+
+html:not(.dark) [class~="bg-zinc-950"] {
+  background-color: #ffffff;
+}
+
+html:not(.dark) [class~="bg-zinc-950/90"],
+html:not(.dark) [class~="bg-zinc-950/85"] {
+  background-color: rgb(255 255 255 / 94%);
+}
+
+html:not(.dark) [class~="bg-zinc-950/60"],
+html:not(.dark) [class~="bg-zinc-950/50"],
+html:not(.dark) [class~="bg-zinc-950/40"] {
+  background-color: #f8fafc;
+}
+
+html:not(.dark) [class~="bg-zinc-900"] {
+  background-color: #ffffff;
+}
+
+html:not(.dark) [class~="bg-zinc-900/90"],
+html:not(.dark) [class~="bg-zinc-900/60"],
+html:not(.dark) [class~="bg-zinc-900/95"] {
+  background-color: #f8fafc;
+}
+
+html:not(.dark) [class~="bg-zinc-800"],
+html:not(.dark) [class~="bg-zinc-800/95"],
+html:not(.dark) [class~="bg-zinc-800/90"],
+html:not(.dark) [class~="bg-zinc-800/70"],
+html:not(.dark) [class~="bg-zinc-800/60"] {
+  background-color: #f1f5f9;
+}
+
+html:not(.dark) [class~="bg-zinc-700"],
+html:not(.dark) [class~="bg-zinc-700/70"] {
+  background-color: #e4e4e7;
+}
+
+html:not(.dark) [class~="bg-zinc-400"] {
+  background-color: #a1a1aa;
+}
+
+html:not(.dark) [class~="bg-blue-500/15"],
+html:not(.dark) [class~="bg-blue-600/20"],
+html:not(.dark) [class~="bg-blue-950/20"] {
+  background-color: #eff6ff;
+}
+
+html:not(.dark) [class~="bg-emerald-600/20"] {
+  background-color: #ecfdf5;
+}
+
+html:not(.dark) [class~="bg-amber-500/15"],
+html:not(.dark) [class~="bg-amber-950/30"],
+html:not(.dark) [class~="bg-amber-950/40"] {
+  background-color: #fffbeb;
+}
+
+html:not(.dark) [class~="bg-red-500/15"],
+html:not(.dark) [class~="bg-red-500/20"],
+html:not(.dark) [class~="bg-red-950/30"] {
+  background-color: #fef2f2;
+}
+
+html:not(.dark) [class~="text-zinc-100"] {
+  color: #18181b;
+}
+
+html:not(.dark) [class~="text-zinc-200"] {
+  color: #27272a;
+}
+
+html:not(.dark) [class~="text-zinc-300"] {
+  color: #3f3f46;
+}
+
+html:not(.dark) [class~="text-zinc-400"] {
+  color: #52525b;
+}
+
+html:not(.dark) [class~="text-zinc-500"] {
+  color: #71717a;
+}
+
+html:not(.dark) [class~="text-blue-300"],
+html:not(.dark) [class~="text-blue-400"] {
+  color: #1d4ed8;
+}
+
+html:not(.dark) [class~="text-emerald-300"],
+html:not(.dark) [class~="text-emerald-400"] {
+  color: #047857;
+}
+
+html:not(.dark) [class~="text-amber-200"],
+html:not(.dark) [class~="text-amber-300"],
+html:not(.dark) [class~="text-amber-400"] {
+  color: #92400e;
+}
+
+html:not(.dark) [class~="text-red-200"],
+html:not(.dark) [class~="text-red-400"] {
+  color: #b91c1c;
+}
+
+html:not(.dark) [class~="border-zinc-800"],
+html:not(.dark) [class~="border-zinc-800/90"],
+html:not(.dark) [class~="border-zinc-800/80"],
+html:not(.dark) [class~="border-zinc-800/70"] {
+  border-color: #e4e4e7;
+}
+
+html:not(.dark) [class~="border-zinc-700"],
+html:not(.dark) [class~="border-zinc-700/80"],
+html:not(.dark) [class~="border-zinc-700/70"] {
+  border-color: #d4d4d8;
+}
+
+html:not(.dark) [class~="hover:bg-zinc-900"]:hover,
+html:not(.dark) [class~="hover:bg-zinc-800"]:hover,
+html:not(.dark) [class~="hover:bg-zinc-800/80"]:hover,
+html:not(.dark) [class~="hover:bg-zinc-800/70"]:hover,
+html:not(.dark) [class~="hover:bg-zinc-800/60"]:hover {
+  background-color: #f1f5f9;
+}
+
+html:not(.dark) [class~="hover:bg-zinc-700"]:hover,
+html:not(.dark) [class~="hover:bg-zinc-700/70"]:hover {
+  background-color: #e4e4e7;
+}
+
+html:not(.dark) [class~="hover:text-zinc-100"]:hover,
+html:not(.dark) [class~="hover:text-zinc-200"]:hover {
+  color: #18181b;
+}
+
+html:not(.dark) [class~="hover:border-zinc-700"]:hover,
+html:not(.dark) [class~="hover:border-zinc-600"]:hover {
+  border-color: #a1a1aa;
+}
+
+html:not(.dark) [class~="hover:bg-amber-500/20"]:hover,
+html:not(.dark) [class~="hover:bg-amber-500/25"]:hover {
+  background-color: #fef3c7;
+}
+
+html:not(.dark) [class~="hover:bg-red-500/10"]:hover {
+  background-color: #fee2e2;
+}
+
+html:not(.dark) [class~="placeholder-zinc-500"]::placeholder,
+html:not(.dark) [class~="placeholder-zinc-600"]::placeholder {
+  color: #71717a;
 }

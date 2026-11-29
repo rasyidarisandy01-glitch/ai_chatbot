@@ -34,13 +34,31 @@ export interface ChatMessage {
   isError?: boolean;
 }
 
+/** Generation settings shared by Cloud (Gemini) and Local (Ollama). */
+export interface ModelParameters {
+  /** Sampling temperature. `0.0`–`2.0`. */
+  temperature: number;
+  /** Nucleus sampling cutoff. `0.0`–`1.0`. */
+  topP: number;
+  /** Maximum tokens the model may generate. */
+  maxTokens: number;
+  /**
+   * How many recent messages are sent as conversation history.
+   * `"all"` sends the full transcript.
+   */
+  contextWindow: number | 'all';
+}
+
 export interface ChatSession {
   id: string;
   title: string;
   messages: ChatMessage[];
   provider: ProviderMode;
   model: ModelId;
-  systemInstruction: string;
+  customInstruction: string;
+  isCustomInstructionLocked: boolean;
+  modelParameters: ModelParameters;
+  reasoningEnabled: boolean;
   updatedAt: number;
 }
 

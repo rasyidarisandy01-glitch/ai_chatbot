@@ -1,6 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+} from 'react';
 import {
   Code2,
   BookOpen,
@@ -8,16 +14,21 @@ import {
   KeyRound,
   RefreshCw,
   Server,
+  Brain,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Sidebar } from '@/components/Sidebar';
 import { Header } from '@/components/Header';
-import { SystemInstructionModal } from '@/components/SystemInstructionModal';
+import { CustomInstructionModal } from '@/components/CustomInstructionModal';
 import { ApiKeyModal } from '@/components/ApiKeyModal';
 import { OllamaSettingsModal } from '@/components/OllamaSettingsModal';
 import { ShortcutsModal } from '@/components/ShortcutsModal';
+import { ModelParametersModal } from '@/components/ModelParametersModal';
+import { MemoryModal } from '@/components/MemoryModal';
+import { VoiceCallModal } from '@/components/VoiceCallModal';
 import { ChatMessage } from '@/components/ChatMessage';
 import { ChatInput } from '@/components/ChatInput';
+import { useVoiceCall } from '@/hooks/useVoiceCall';
 import {
   processFilesToAttachments,
   sanitizeSessionsForStorage,
@@ -25,17 +36,39 @@ import {
 import {
   API_KEY_STORAGE_KEY,
   DEFAULT_OLLAMA_URL,
-  DEFAULT_SYSTEM_INSTRUCTION,
   OLLAMA_URL_STORAGE_KEY,
   STORAGE_KEY,
   pickDefaultModel,
 } from '@/lib/constants';
+import {
+  DEFAULT_MODEL_PARAMETERS,
+  modelParametersEqual,
+  normalizeModelParameters,
+  readStoredModelParameters,
+  sliceMessagesForContext,
+  writeStoredModelParameters,
+} from '@/lib/modelParameters';
+import {
+  MEMORY_ENABLED_STORAGE_KEY,
+  MEMORY_STORAGE_KEY,
+  createMemoryItem,
+  mergeMemories,
+  parseMemoryResponse,
+  readMemoryEnabled,
+  readStoredMemories,
+  type MemoryItem,
+} from '@/lib/memory';
+import {
+  CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY,
+  LEGACY_CUSTOM_INSTRUCTION_STORAGE_KEY,
+} from '@/lib/corePrompt';
 import type {
   ChatAttachment,
   ChatMessage as ChatMessageType,
   ChatSession,
   ModelId,
   ModelOption,
+  ModelParameters,
   ProviderMode,
 } from '@/types/chat';
 
@@ -49,7 +82,9 @@ function createId(): string {
 function createEmptySession(
   provider: ProviderMode = 'gemini',
   model: ModelId = '',
-  systemInstruction: string = DEFAULT_SYSTEM_INSTRUCTION
+  customInstruction = '',
+  modelParameters: ModelParameters = DEFAULT_MODEL_PARAMETERS,
+  reasoningEnabled = false
 ): ChatSession {
   return {
     id: createId(),
@@ -57,7 +92,10 @@ function createEmptySession(
     messages: [],
     provider,
     model,
-    systemInstruction,
+    customInstruction,
+    isCustomInstructionLocked: false,
+    modelParameters: normalizeModelParameters(modelParameters),
+    reasoningEnabled,
     updatedAt: Date.now(),
   };
 }
@@ -103,6 +141,10 @@ const STARTER_PROMPTS = [
   },
 ];
 
+const DEFAULT_REASONING_STORAGE_KEY = 'nyx_default_reasoning';
+
+type StoredChatSession = ChatSession & { systemInstruction?: string };
+
 export default function HomePage() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -127,15 +169,211 @@ export default function HomePage() {
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
     null
   );
-  const [instructionModalOpen, setInstructionModalOpen] = useState(false);
+  const [customInstructionModalOpen, setCustomInstructionModalOpen] =
+    useState(false);
+  const [defaultCustomInstruction, setDefaultCustomInstruction] = useState('');
+  const [customInstructionError, setCustomInstructionError] = useState<
+    string | null
+  >(null);
+  const [parametersModalOpen, setParametersModalOpen] = useState(false);
+  const [globalModelParams, setGlobalModelParams] = useState<ModelParameters>(
+    DEFAULT_MODEL_PARAMETERS
+  );
+  const [defaultReasoningEnabled, setDefaultReasoningEnabled] = useState(false);
+  const [modelParametersError, setModelParametersError] = useState<
+    string | null
+  >(null);
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [ollamaModalOpen, setOllamaModalOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memoryEnabled, setMemoryEnabled] = useState(true);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [memoryToast, setMemoryToast] = useState<string | null>(null);
+  const [configurationToast, setConfigurationToast] = useState<string | null>(
+    null
+  );
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fetchRequestIdRef = useRef(0);
+  const memoriesRef = useRef<MemoryItem[]>([]);
+  const memoryEnabledRef = useRef(true);
+  const memoryToastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const configurationToastTimeoutRef = useRef<
+    ReturnType<typeof setTimeout> | null
+  >(null);
+
+  const voiceCall = useVoiceCall({
+    onSubmit: (text, callbacks) =>
+      sendMessage(text, {
+        voiceCall: true,
+        onController: callbacks.onController,
+        onText: callbacks.onText,
+      }),
+    onInterrupt: () => abortControllerRef.current?.abort(),
+  });
+  const {
+    isOpen: isVoiceCallOpen,
+    interrupt: interruptVoiceCall,
+    endCall: endVoiceCall,
+    startCall: startVoiceCall,
+  } = voiceCall;
+
+  useLayoutEffect(() => {
+    let theme: 'dark' | 'light' = 'dark';
+    try {
+      if (localStorage.getItem('nyx_theme') === 'light') {
+        theme = 'light';
+      }
+    } catch {
+      // The class-based default remains dark when storage is unavailable.
+    }
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        if (localStorage.getItem(MEMORY_STORAGE_KEY) === null) {
+          localStorage.setItem(MEMORY_STORAGE_KEY, '[]');
+        }
+        const storedMemories = readStoredMemories();
+        memoriesRef.current = storedMemories;
+        setMemories(storedMemories);
+      } catch {
+        setMemoryError('Unable to read saved memories from this browser.');
+      }
+
+      try {
+        const hasStoredSetting =
+          localStorage.getItem(MEMORY_ENABLED_STORAGE_KEY) !== null;
+        const enabled = readMemoryEnabled();
+        if (!hasStoredSetting) {
+          localStorage.setItem(MEMORY_ENABLED_STORAGE_KEY, 'true');
+        }
+        memoryEnabledRef.current = enabled;
+        setMemoryEnabled(enabled);
+      } catch {
+        setMemoryError('Unable to read the memory setting from this browser.');
+      }
+
+    });
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (memoryToastTimeoutRef.current) {
+        clearTimeout(memoryToastTimeoutRef.current);
+      }
+      if (configurationToastTimeoutRef.current) {
+        clearTimeout(configurationToastTimeoutRef.current);
+      }
+    },
+    []
+  );
+
+  const handleToggleTheme = useCallback(() => {
+    const root = document.documentElement;
+    const nextTheme = root.classList.contains('dark') ? 'light' : 'dark';
+    root.classList.toggle('dark', nextTheme === 'dark');
+    try {
+      localStorage.setItem('nyx_theme', nextTheme);
+    } catch {
+      // Keep the in-memory theme toggle usable when storage is unavailable.
+    }
+  }, []);
+
+  const showMemoryToast = useCallback((message: string) => {
+    if (memoryToastTimeoutRef.current) {
+      clearTimeout(memoryToastTimeoutRef.current);
+    }
+    setMemoryToast(message);
+    memoryToastTimeoutRef.current = setTimeout(() => {
+      setMemoryToast(null);
+      memoryToastTimeoutRef.current = null;
+    }, 4500);
+  }, []);
+
+  function showConfigurationToast(message: string) {
+    if (configurationToastTimeoutRef.current) {
+      clearTimeout(configurationToastTimeoutRef.current);
+    }
+    setConfigurationToast(message);
+    configurationToastTimeoutRef.current = setTimeout(() => {
+      setConfigurationToast(null);
+      configurationToastTimeoutRef.current = null;
+    }, 3000);
+  }
+
+  function persistMemories(next: MemoryItem[]): boolean {
+    try {
+      localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(next));
+      memoriesRef.current = next;
+      setMemories(next);
+      setMemoryError(null);
+      return true;
+    } catch {
+      setMemoryError('Unable to save memories in this browser.');
+      return false;
+    }
+  }
+
+  function handleAddMemory(content: string): boolean {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    if (
+      memoriesRef.current.some((memory) => memory.content === trimmed)
+    ) {
+      setMemoryError('That memory is already saved.');
+      return false;
+    }
+    return persistMemories([
+      ...memoriesRef.current,
+      createMemoryItem(trimmed),
+    ]);
+  }
+
+  function handleUpdateMemory(id: string, content: string): boolean {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    if (
+      memoriesRef.current.some(
+        (memory) => memory.id !== id && memory.content === trimmed
+      )
+    ) {
+      setMemoryError('That memory is already saved.');
+      return false;
+    }
+    return persistMemories(
+      memoriesRef.current.map((memory) =>
+        memory.id === id ? { ...memory, content: trimmed } : memory
+      )
+    );
+  }
+
+  function handleDeleteMemory(id: string) {
+    persistMemories(memoriesRef.current.filter((memory) => memory.id !== id));
+  }
+
+  function handleClearMemories() {
+    persistMemories([]);
+  }
+
+  function handleToggleMemoryEnabled(enabled: boolean) {
+    try {
+      localStorage.setItem(MEMORY_ENABLED_STORAGE_KEY, String(enabled));
+      memoryEnabledRef.current = enabled;
+      setMemoryEnabled(enabled);
+      setMemoryError(null);
+    } catch {
+      setMemoryError('Unable to save the memory setting in this browser.');
+    }
+  }
 
   const fetchAvailableModels = useCallback(
     async (
@@ -220,6 +458,47 @@ export default function HomePage() {
     queueMicrotask(() => {
       let storedKey = '';
       let storedOllamaUrl = DEFAULT_OLLAMA_URL;
+      const storedParams = readStoredModelParameters();
+      setGlobalModelParams(storedParams);
+      let defaultReasoning = false;
+      try {
+        const savedDefault = localStorage.getItem(
+          DEFAULT_REASONING_STORAGE_KEY
+        );
+        if (savedDefault === null) {
+          localStorage.setItem(DEFAULT_REASONING_STORAGE_KEY, 'false');
+        } else {
+          defaultReasoning = savedDefault === 'true';
+        }
+        setDefaultReasoningEnabled(defaultReasoning);
+      } catch {
+        setDefaultReasoningEnabled(false);
+      }
+      let defaultInstruction = '';
+      let hasStoredInstructionDefault = false;
+      try {
+        const savedDefault = localStorage.getItem(
+          CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY
+        );
+        const legacyDefault = localStorage.getItem(
+          LEGACY_CUSTOM_INSTRUCTION_STORAGE_KEY
+        );
+        hasStoredInstructionDefault =
+          savedDefault !== null || legacyDefault !== null;
+        defaultInstruction = savedDefault ?? legacyDefault ?? '';
+        if (savedDefault === null && legacyDefault !== null) {
+          localStorage.setItem(
+            CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY,
+            legacyDefault
+          );
+          localStorage.removeItem(LEGACY_CUSTOM_INSTRUCTION_STORAGE_KEY);
+        }
+        setDefaultCustomInstruction(defaultInstruction);
+      } catch {
+        setCustomInstructionError(
+          'Unable to read or migrate the default custom instruction.'
+        );
+      }
 
       try {
         storedKey = localStorage.getItem(API_KEY_STORAGE_KEY)?.trim() ?? '';
@@ -241,12 +520,63 @@ export default function HomePage() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const parsed = JSON.parse(raw) as ChatSession[];
+          const parsed = JSON.parse(raw) as StoredChatSession[];
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const normalized: ChatSession[] = parsed.map((s) => ({
-              ...s,
-              provider: s.provider === 'ollama' ? 'ollama' : 'gemini',
-            }));
+            const legacySessionInstruction = parsed.find(
+              (session) =>
+                typeof session?.systemInstruction === 'string' &&
+                session.systemInstruction.trim().length > 0
+            )?.systemInstruction;
+            if (!hasStoredInstructionDefault && legacySessionInstruction) {
+              defaultInstruction = legacySessionInstruction;
+              hasStoredInstructionDefault = true;
+              try {
+                localStorage.setItem(
+                  CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY,
+                  defaultInstruction
+                );
+              } catch {
+                setCustomInstructionError(
+                  'Unable to migrate the default custom instruction.'
+                );
+              }
+            }
+            setDefaultCustomInstruction(defaultInstruction);
+            const normalized: ChatSession[] = parsed
+              .filter(
+                (session): session is StoredChatSession =>
+                  Boolean(session) &&
+                  typeof session.id === 'string' &&
+                  Array.isArray(session.messages)
+              )
+              .map((s) => {
+                const sessionData = { ...s };
+                delete sessionData.systemInstruction;
+                return {
+                  ...sessionData,
+                  provider: s.provider === 'ollama' ? 'ollama' : 'gemini',
+                  customInstruction:
+                    typeof s.customInstruction === 'string'
+                      ? s.customInstruction
+                      : typeof s.systemInstruction === 'string'
+                        ? s.systemInstruction
+                        : defaultInstruction,
+                  isCustomInstructionLocked:
+                    typeof s.isCustomInstructionLocked === 'boolean'
+                      ? s.isCustomInstructionLocked
+                      : false,
+                  modelParameters: normalizeModelParameters(
+                    s.modelParameters ?? storedParams
+                  ),
+                  reasoningEnabled:
+                    typeof s.reasoningEnabled === 'boolean'
+                      ? s.reasoningEnabled
+                      : defaultReasoning,
+                };
+              });
+            if (normalized.length === 0) {
+              throw new Error('No valid saved chat sessions were found.');
+            }
             setSessions(normalized);
             setActiveSessionId(normalized[0].id);
             setIsHydrated(true);
@@ -262,7 +592,13 @@ export default function HomePage() {
         // Ignore malformed storage and initialize a fresh session
       }
 
-      const initial = createEmptySession('gemini');
+      const initial = createEmptySession(
+        'gemini',
+        '',
+        defaultInstruction,
+        storedParams,
+        defaultReasoning
+      );
       setSessions([initial]);
       setActiveSessionId(initial.id);
       setIsHydrated(true);
@@ -290,6 +626,13 @@ export default function HomePage() {
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
+  const activeModelParameters = normalizeModelParameters(
+    activeSession?.modelParameters ?? DEFAULT_MODEL_PARAMETERS
+  );
+  const hasCustomParameters = !modelParametersEqual(
+    activeModelParameters,
+    DEFAULT_MODEL_PARAMETERS
+  );
   const activeProvider: ProviderMode = activeSession?.provider ?? 'gemini';
   const fallbackModel = pickDefaultModel(models, activeProvider);
   const effectiveModel =
@@ -362,12 +705,12 @@ export default function HomePage() {
 
   const handleNewChat = useCallback(() => {
     if (isStreaming) return;
-    const baseInstruction =
-      activeSession?.systemInstruction ?? DEFAULT_SYSTEM_INSTRUCTION;
     const newSession = createEmptySession(
       activeProvider,
       effectiveModel,
-      baseInstruction
+      defaultCustomInstruction,
+      globalModelParams,
+      defaultReasoningEnabled
     );
     setSessions((prev) => [newSession, ...prev]);
     setActiveSessionId(newSession.id);
@@ -377,9 +720,11 @@ export default function HomePage() {
     });
   }, [
     isStreaming,
-    activeSession?.systemInstruction,
     activeProvider,
     effectiveModel,
+    defaultCustomInstruction,
+    globalModelParams,
+    defaultReasoningEnabled,
   ]);
 
   const handleSelectSession = useCallback(
@@ -399,7 +744,13 @@ export default function HomePage() {
     setSessions((prev) => {
       const remaining = prev.filter((s) => s.id !== id);
       if (remaining.length === 0) {
-        const fresh = createEmptySession(activeProvider, fallbackModel);
+        const fresh = createEmptySession(
+          activeProvider,
+          fallbackModel,
+          defaultCustomInstruction,
+          globalModelParams,
+          defaultReasoningEnabled
+        );
         setActiveSessionId(fresh.id);
         return [fresh];
       }
@@ -423,15 +774,87 @@ export default function HomePage() {
     );
   }
 
-  function handleSaveSystemInstruction(instruction: string) {
+  function handleChangeModelParameters(next: ModelParameters) {
+    const normalized = normalizeModelParameters(next);
     if (!activeSession) return;
     setSessions((prev) =>
       prev.map((s) =>
         s.id === activeSession.id
-          ? { ...s, systemInstruction: instruction, updatedAt: Date.now() }
+          ? { ...s, modelParameters: normalized, updatedAt: Date.now() }
           : s
       )
     );
+  }
+
+  const handleToggleReasoning = useCallback(() => {
+    if (!activeSession || isStreaming) return;
+    const reasoningEnabled = !activeSession.reasoningEnabled;
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === activeSession.id
+          ? { ...session, reasoningEnabled, updatedAt: Date.now() }
+          : session
+      )
+    );
+  }, [activeSession, isStreaming]);
+
+  function handleSaveDefaultModelParameters(next: ModelParameters) {
+    const normalized = normalizeModelParameters(next);
+    if (!writeStoredModelParameters(normalized)) {
+      setModelParametersError(
+        'Unable to save the default model parameters in this browser.'
+      );
+      return;
+    }
+    setGlobalModelParams(normalized);
+    setModelParametersError(null);
+    showConfigurationToast('Saved as default for future chats');
+  }
+
+  function handleResetModelParameters() {
+    handleChangeModelParameters(DEFAULT_MODEL_PARAMETERS);
+  }
+
+  function handleSaveCustomInstruction(instruction: string): boolean {
+    if (!activeSession || activeSession.isCustomInstructionLocked) return false;
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === activeSession.id
+          ? { ...session, customInstruction: instruction, updatedAt: Date.now() }
+          : session
+      )
+    );
+    setCustomInstructionError(null);
+    return true;
+  }
+
+  function handleSaveDefaultCustomInstruction(instruction: string) {
+    try {
+      localStorage.setItem(CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY, instruction);
+      setDefaultCustomInstruction(instruction);
+      setCustomInstructionError(null);
+      showConfigurationToast('Saved as default for future chats');
+    } catch {
+      setCustomInstructionError(
+        'Unable to save the default custom instruction in this browser.'
+      );
+    }
+  }
+
+  function handleToggleCustomInstructionLock(locked: boolean) {
+    if (!activeSession) return;
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === activeSession.id
+          ? {
+              ...session,
+              isCustomInstructionLocked: locked,
+              updatedAt: Date.now(),
+            }
+          : session
+      )
+    );
+    setCustomInstructionError(null);
   }
 
   function handleRenameSession(id: string, newTitle: string) {
@@ -446,26 +869,43 @@ export default function HomePage() {
   useEffect(() => {
     function handleGlobalKeyDown(e: globalThis.KeyboardEvent) {
       const anyModalOpen =
-        instructionModalOpen ||
+        customInstructionModalOpen ||
+        parametersModalOpen ||
         apiKeyModalOpen ||
         ollamaModalOpen ||
-        shortcutsModalOpen;
+        memoryModalOpen ||
+        shortcutsModalOpen ||
+        isVoiceCallOpen;
 
       const target = e.target as HTMLElement | null;
       const isEditing = Boolean(
         target &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
             target.isContentEditable)
       );
 
+      if (isVoiceCallOpen && e.code === 'Space' && !isEditing && !e.repeat) {
+        e.preventDefault();
+        interruptVoiceCall();
+        return;
+      }
+
       // Escape: close modals -> abort active stream -> blur focused element
       if (e.key === 'Escape') {
+        if (isVoiceCallOpen) {
+          e.preventDefault();
+          endVoiceCall();
+          return;
+        }
         if (anyModalOpen) {
           e.preventDefault();
-          setInstructionModalOpen(false);
+          setCustomInstructionModalOpen(false);
+          setParametersModalOpen(false);
           setApiKeyModalOpen(false);
           setOllamaModalOpen(false);
+          setMemoryModalOpen(false);
           setShortcutsModalOpen(false);
           return;
         }
@@ -487,9 +927,12 @@ export default function HomePage() {
         (e.ctrlKey || e.metaKey) && !e.altKey && e.key === '/';
       if (isShiftQuestion || isCtrlSlash) {
         if (
-          !instructionModalOpen &&
+          !customInstructionModalOpen &&
+          !parametersModalOpen &&
           !apiKeyModalOpen &&
-          !ollamaModalOpen
+          !ollamaModalOpen &&
+          !memoryModalOpen &&
+          !isVoiceCallOpen
         ) {
           e.preventDefault();
           setShortcutsModalOpen((prev) => !prev);
@@ -497,11 +940,78 @@ export default function HomePage() {
         return;
       }
 
-      // Alt+I -> Toggle System Instruction modal
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i') {
-        if (!apiKeyModalOpen && !ollamaModalOpen && !shortcutsModalOpen) {
+      // Alt+T -> Toggle Dark / Light theme
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        handleToggleTheme();
+        return;
+      }
+
+      // Alt+Y -> Toggle Persistent Memory manager
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'y') {
+        if (
+          !customInstructionModalOpen &&
+          !parametersModalOpen &&
+          !apiKeyModalOpen &&
+          !ollamaModalOpen &&
+          !shortcutsModalOpen &&
+          !isVoiceCallOpen
+        ) {
           e.preventDefault();
-          setInstructionModalOpen((prev) => !prev);
+          setMemoryModalOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      // Alt+V -> Toggle Voice Call Mode
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'v') {
+        if (isVoiceCallOpen) {
+          e.preventDefault();
+          endVoiceCall();
+        } else if (!anyModalOpen && !isStreaming) {
+          e.preventDefault();
+          void startVoiceCall();
+        }
+        return;
+      }
+
+      // Alt+G -> Toggle session reasoning mode
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'g') {
+        if (!anyModalOpen && !isStreaming) {
+          e.preventDefault();
+          handleToggleReasoning();
+        }
+        return;
+      }
+
+      // Alt+I -> Toggle Custom Instruction modal
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i') {
+        if (
+          !parametersModalOpen &&
+          !apiKeyModalOpen &&
+          !ollamaModalOpen &&
+          !memoryModalOpen &&
+          !shortcutsModalOpen &&
+          !isVoiceCallOpen
+        ) {
+          e.preventDefault();
+          setCustomInstructionModalOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      // Alt+P -> Toggle Model Parameters panel
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        if (
+          !customInstructionModalOpen &&
+          !apiKeyModalOpen &&
+          !ollamaModalOpen &&
+          !memoryModalOpen &&
+          !shortcutsModalOpen &&
+          !isVoiceCallOpen
+        ) {
+          e.preventDefault();
+          setParametersModalOpen((prev) => !prev);
         }
         return;
       }
@@ -596,11 +1106,19 @@ export default function HomePage() {
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [
-    instructionModalOpen,
+    customInstructionModalOpen,
+    parametersModalOpen,
     apiKeyModalOpen,
     ollamaModalOpen,
+    memoryModalOpen,
     shortcutsModalOpen,
+    isVoiceCallOpen,
+    interruptVoiceCall,
+    endVoiceCall,
+    startVoiceCall,
+    handleToggleTheme,
     isStreaming,
+    handleToggleReasoning,
     handleNewChat,
     handleChangeProvider,
     activeProvider,
@@ -628,7 +1146,14 @@ export default function HomePage() {
     setAttachmentError(null);
   }
 
-  async function sendMessage(overrideText?: string) {
+  async function sendMessage(
+    overrideText?: string,
+    options: {
+      voiceCall?: boolean;
+      onController?: (controller: AbortController) => void;
+      onText?: (delta: string) => void;
+    } = {}
+  ) {
     const promptText = (overrideText ?? input).trim();
     const attachmentsToSend = overrideText ? [] : pendingAttachments;
     if (
@@ -642,31 +1167,38 @@ export default function HomePage() {
     const targetSessionId = activeSession.id;
     const targetProvider = activeProvider;
     const targetModel = effectiveModel;
-    const targetInstruction = activeSession.systemInstruction;
+    const targetMemoryEnabled = memoryEnabledRef.current;
+    const targetMemories = targetMemoryEnabled ? memoriesRef.current : [];
+    const targetParams = normalizeModelParameters(
+      activeSession.modelParameters
+    );
 
     const userMsg = createMessage('user', promptText, attachmentsToSend);
     const assistantMsg = createMessage('model', '');
     const assistantMsgId = assistantMsg.id;
 
-    const historyForApi = [...activeSession.messages, userMsg]
-      .filter((m) => !m.isError)
-      .map((m) => ({
-        role: m.role,
-        text: m.text,
-        ...(m.attachments && m.attachments.length > 0
-          ? {
-              attachments: m.attachments.map((att) => ({
-                name: att.name,
-                mimeType: att.mimeType,
-                kind: att.kind,
-                ...(att.data ? { data: att.data } : {}),
-                ...(att.textContent !== undefined
-                  ? { textContent: att.textContent }
-                  : {}),
-              })),
-            }
-          : {}),
-      }));
+    const historyForApi = sliceMessagesForContext(
+      [...activeSession.messages, userMsg]
+        .filter((m) => !m.isError)
+        .map((m) => ({
+          role: m.role,
+          text: m.text,
+          ...(m.attachments && m.attachments.length > 0
+            ? {
+                attachments: m.attachments.map((att) => ({
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  kind: att.kind,
+                  ...(att.data ? { data: att.data } : {}),
+                  ...(att.textContent !== undefined
+                    ? { textContent: att.textContent }
+                    : {}),
+                })),
+              }
+            : {}),
+        })),
+      targetParams.contextWindow
+    );
 
     const isFirstUserMessage = activeSession.messages.length === 0;
     const titleSeed =
@@ -677,6 +1209,7 @@ export default function HomePage() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    options.onController?.(controller);
 
     setInput('');
     setPendingAttachments([]);
@@ -700,6 +1233,7 @@ export default function HomePage() {
     );
 
     let accumulated = '';
+    let reportedVoiceText = '';
 
     try {
       const endpoint =
@@ -721,7 +1255,12 @@ export default function HomePage() {
         body: JSON.stringify({
           messages: historyForApi,
           model: targetModel,
-          systemInstruction: targetInstruction,
+          customInstruction: activeSession.customInstruction,
+          reasoningEnabled: activeSession.reasoningEnabled,
+          memories: targetMemories,
+          memoryEnabled: targetMemoryEnabled,
+          voiceCall: options.voiceCall === true,
+          parameters: targetParams,
         }),
       });
 
@@ -750,7 +1289,12 @@ export default function HomePage() {
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
 
-        const snapshot = accumulated;
+        const snapshot = parseMemoryResponse(accumulated, true).text;
+        if (options.voiceCall && options.onText) {
+          const delta = snapshot.slice(reportedVoiceText.length);
+          if (delta) options.onText(delta);
+          reportedVoiceText = snapshot;
+        }
         setSessions((prev) =>
           prev.map((s) =>
             s.id === targetSessionId
@@ -770,20 +1314,44 @@ export default function HomePage() {
       const tail = decoder.decode();
       if (tail) {
         accumulated += tail;
-        const snapshot = accumulated;
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetSessionId
-              ? {
-                  ...s,
-                  updatedAt: Date.now(),
-                  messages: s.messages.map((m) =>
-                    m.id === assistantMsgId ? { ...m, text: snapshot } : m
-                  ),
-                }
-              : s
-          )
+      }
+
+      const parsedResponse = parseMemoryResponse(accumulated);
+      const finalResponse = parsedResponse.text;
+      if (options.voiceCall && options.onText) {
+        const delta = finalResponse.slice(reportedVoiceText.length);
+        if (delta) options.onText(delta);
+      }
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: s.messages.map((m) =>
+                  m.id === assistantMsgId ? { ...m, text: finalResponse } : m
+                ),
+              }
+            : s
+        )
+      );
+
+      if (memoryEnabledRef.current && parsedResponse.memories.length > 0) {
+        const currentMemories = memoriesRef.current;
+        const nextMemories = mergeMemories(
+          currentMemories,
+          parsedResponse.memories
         );
+        const addedMemories = nextMemories.slice(currentMemories.length);
+        if (addedMemories.length > 0) {
+          if (persistMemories(nextMemories)) {
+            for (const memory of addedMemories) {
+              showMemoryToast(`Memory updated: ${memory.content}`);
+            }
+          } else {
+            showMemoryToast('Memory could not be saved to browser storage.');
+          }
+        }
       }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
@@ -823,7 +1391,9 @@ export default function HomePage() {
         )
       );
     } finally {
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsStreaming(false);
       setStreamingMessageId(null);
     }
@@ -854,14 +1424,23 @@ export default function HomePage() {
           modelsError={modelsError}
           selectedModel={effectiveModel}
           onSelectModel={handleSelectModel}
-          systemInstruction={
-            activeSession?.systemInstruction ?? DEFAULT_SYSTEM_INSTRUCTION
+          customInstruction={activeSession?.customInstruction ?? ''}
+          reasoningEnabled={
+            activeSession?.reasoningEnabled ?? defaultReasoningEnabled
           }
-          onOpenSystemInstruction={() => setInstructionModalOpen(true)}
+          onToggleReasoning={handleToggleReasoning}
+          onOpenCustomInstruction={() =>
+            setCustomInstructionModalOpen(true)
+          }
+          hasCustomParameters={hasCustomParameters}
+          onOpenModelParameters={() => setParametersModalOpen(true)}
           hasCustomApiKey={Boolean(apiKey.trim())}
           onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
           onOpenOllamaSettings={() => setOllamaModalOpen(true)}
           onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+          memoryCount={memories.length}
+          onOpenMemoryModal={() => setMemoryModalOpen(true)}
+          onToggleTheme={handleToggleTheme}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           disabled={isStreaming}
         />
@@ -917,6 +1496,7 @@ export default function HomePage() {
                   key={msg.id}
                   message={msg}
                   isStreaming={isStreaming && msg.id === streamingMessageId}
+                  reasoningEnabled={activeSession.reasoningEnabled}
                 />
               ))}
               <div ref={messagesEndRef} className="h-4" />
@@ -934,7 +1514,7 @@ export default function HomePage() {
               <p className="mt-2 max-w-md text-center text-sm text-zinc-400">
                 {activeProvider === 'ollama'
                   ? 'Running locally via Ollama. Your prompts and responses stay on your machine.'
-                  : 'Ask a question, paste code to review, or configure a custom system instruction in the header.'}
+                  : 'Ask a question, paste code to review, or configure a Custom Instruction in the header.'}
               </p>
 
               <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
@@ -980,17 +1560,32 @@ export default function HomePage() {
           onRemoveAttachment={handleRemoveAttachment}
           attachmentError={attachmentError}
           onClearAttachmentError={() => setAttachmentError(null)}
+          onStartVoiceCall={() => void voiceCall.startCall()}
         />
       </div>
 
-      {instructionModalOpen && (
-        <SystemInstructionModal
-          isOpen={instructionModalOpen}
-          currentInstruction={
-            activeSession?.systemInstruction ?? DEFAULT_SYSTEM_INSTRUCTION
-          }
-          onClose={() => setInstructionModalOpen(false)}
-          onSave={handleSaveSystemInstruction}
+      {parametersModalOpen && (
+        <ModelParametersModal
+          isOpen={parametersModalOpen}
+          parameters={activeModelParameters}
+          error={modelParametersError}
+          onClose={() => setParametersModalOpen(false)}
+          onChange={handleChangeModelParameters}
+          onSaveAsDefault={handleSaveDefaultModelParameters}
+          onResetToDefaults={handleResetModelParameters}
+        />
+      )}
+
+      {customInstructionModalOpen && (
+        <CustomInstructionModal
+          isOpen={customInstructionModalOpen}
+          currentInstruction={activeSession?.customInstruction ?? ''}
+          locked={activeSession?.isCustomInstructionLocked ?? false}
+          error={customInstructionError}
+          onClose={() => setCustomInstructionModalOpen(false)}
+          onSave={handleSaveCustomInstruction}
+          onSaveAsDefault={handleSaveDefaultCustomInstruction}
+          onToggleLock={handleToggleCustomInstructionLock}
         />
       )}
 
@@ -1017,6 +1612,42 @@ export default function HomePage() {
           isOpen={shortcutsModalOpen}
           onClose={() => setShortcutsModalOpen(false)}
         />
+      )}
+
+      {memoryModalOpen && (
+        <MemoryModal
+          memories={memories}
+          enabled={memoryEnabled}
+          error={memoryError}
+          onClose={() => setMemoryModalOpen(false)}
+          onToggleEnabled={handleToggleMemoryEnabled}
+          onAddMemory={handleAddMemory}
+          onUpdateMemory={handleUpdateMemory}
+          onDeleteMemory={handleDeleteMemory}
+          onClearMemories={handleClearMemories}
+        />
+      )}
+
+      {voiceCall.isOpen && <VoiceCallModal call={voiceCall} />}
+
+      {memoryToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 right-4 z-[60] flex max-w-sm items-start gap-2.5 rounded-xl border border-blue-500/30 bg-zinc-900/95 px-3.5 py-3 text-sm text-zinc-200 shadow-xl shadow-black/20"
+        >
+          <Brain className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+          <span className="break-words">{memoryToast}</span>
+        </div>
+      )}
+      {configurationToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-xl border border-emerald-500/30 bg-zinc-900/95 px-4 py-2.5 text-sm text-zinc-100 shadow-xl shadow-black/20"
+        >
+          {configurationToast}
+        </div>
       )}
     </div>
   );

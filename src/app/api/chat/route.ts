@@ -6,6 +6,15 @@ import {
   missingApiKeyResponse,
   resolveGeminiApiKey,
 } from '@/lib/gemini';
+import {
+  normalizeModelParameters,
+  sliceMessagesForContext,
+} from '@/lib/modelParameters';
+import {
+  buildFinalSystemPrompt,
+  VOICE_CALL_SYSTEM_INSTRUCTION,
+} from '@/lib/corePrompt';
+import type { ModelParameters } from '@/types/chat';
 
 interface IncomingAttachment {
   name: string;
@@ -25,7 +34,22 @@ interface ChatRequestBody {
   messages?: IncomingMessage[];
   attachments?: IncomingAttachment[];
   model?: string;
-  systemInstruction?: string;
+  customInstruction?: string;
+  memories?: unknown;
+  memoryEnabled?: boolean;
+  voiceCall?: boolean;
+  reasoningEnabled?: boolean;
+  parameters?: Partial<ModelParameters>;
+}
+
+function isUnsupportedThinkingConfigError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /thinking/i.test(message) &&
+    /(unsupported|does not support|doesn't support|not supported|invalid|unknown|unrecognized)/i.test(
+      message
+    )
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -41,7 +65,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
   }
 
-  const { messages, attachments: topLevelAttachments, model, systemInstruction } = body;
+  const { messages, attachments: topLevelAttachments, model, customInstruction, memories, memoryEnabled, voiceCall, reasoningEnabled = false, parameters } =
+    body;
 
   if (!model || typeof model !== 'string' || !model.trim()) {
     return NextResponse.json(
@@ -57,14 +82,20 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const contents = messages
+  const modelParameters = normalizeModelParameters(parameters);
+  const windowedMessages = sliceMessagesForContext(
+    messages,
+    modelParameters.contextWindow
+  );
+
+  const contents = windowedMessages
     .map((msg, idx) => {
       const parts: Part[] = [];
       const textBlocks: string[] = [];
 
       const msgAttachments = [
         ...(Array.isArray(msg.attachments) ? msg.attachments : []),
-        ...(idx === messages.length - 1 && Array.isArray(topLevelAttachments)
+        ...(idx === windowedMessages.length - 1 && Array.isArray(topLevelAttachments)
           ? topLevelAttachments
           : []),
       ];
@@ -113,12 +144,39 @@ export async function POST(req: NextRequest) {
   try {
     const ai = new GoogleGenAI({ apiKey });
 
-    const trimmedInstruction = systemInstruction?.trim();
-    const responseStream = await ai.models.generateContentStream({
-      model: model.trim(),
-      contents,
-      ...(trimmedInstruction ? { config: { systemInstruction: trimmedInstruction } } : {}),
-    });
+    const systemPrompt = buildFinalSystemPrompt(
+      customInstruction,
+      memories,
+      memoryEnabled,
+      voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
+    );
+    const config = {
+      abortSignal: req.signal,
+      systemInstruction: systemPrompt,
+      temperature: modelParameters.temperature,
+      topP: modelParameters.topP,
+      maxOutputTokens: modelParameters.maxTokens,
+    };
+    let responseStream;
+    try {
+      responseStream = await ai.models.generateContentStream({
+        model: model.trim(),
+        contents,
+        config: {
+          ...config,
+          thinkingConfig: {
+            thinkingBudget: reasoningEnabled ? -1 : 0,
+          },
+        },
+      });
+    } catch (error) {
+      if (!isUnsupportedThinkingConfigError(error)) throw error;
+      responseStream = await ai.models.generateContentStream({
+        model: model.trim(),
+        contents,
+        config,
+      });
+    }
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({

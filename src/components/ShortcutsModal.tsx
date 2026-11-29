@@ -22,7 +22,12 @@ const SHORTCUT_GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ['Alt', '↑ / ↓'], description: 'Previous / next chat session' },
       { keys: ['Alt', 'R', 'or', 'F2'], description: 'Rename active chat session' },
       { keys: ['Alt', 'M'], description: 'Switch Cloud (Gemini) / Local (Ollama)' },
-      { keys: ['Alt', 'I'], description: 'Toggle System Instruction modal' },
+      { keys: ['Alt', 'I'], description: 'Toggle Custom Instruction modal' },
+      { keys: ['Alt', 'P'], description: 'Toggle Model Parameters panel' },
+      { keys: ['Alt', 'G'], description: 'Toggle Reasoning mode for this conversation' },
+      { keys: ['Alt', 'T'], description: 'Toggle Dark / Light theme' },
+      { keys: ['Alt', 'Y'], description: 'Open Persistent Memory' },
+      { keys: ['Alt', 'V'], description: 'Open / close Voice Call Mode' },
     ],
   },
   {
@@ -31,7 +36,8 @@ const SHORTCUT_GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ['Enter'], description: 'Send message' },
       { keys: ['Shift', 'Enter'], description: 'Insert new line' },
       { keys: ['↑'], description: 'Recall last sent message (when input is empty)' },
-      { keys: ['Esc'], description: 'Stop streaming, close modal, or blur input' },
+      { keys: ['Space'], description: 'Interrupt Nyx while in Voice Call Mode' },
+      { keys: ['Esc'], description: 'Stop streaming, end voice call, close modal, or blur input' },
     ],
   },
   {

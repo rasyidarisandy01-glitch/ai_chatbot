@@ -6,6 +6,15 @@ import {
   ollamaOfflineResponse,
   resolveOllamaUrl,
 } from '@/lib/ollama';
+import {
+  normalizeModelParameters,
+  sliceMessagesForContext,
+} from '@/lib/modelParameters';
+import {
+  buildFinalSystemPrompt,
+  VOICE_CALL_SYSTEM_INSTRUCTION,
+} from '@/lib/corePrompt';
+import type { ModelParameters } from '@/types/chat';
 
 interface IncomingAttachment {
   name: string;
@@ -25,7 +34,12 @@ interface OllamaChatRequestBody {
   messages?: IncomingMessage[];
   attachments?: IncomingAttachment[];
   model?: string;
-  systemInstruction?: string;
+  customInstruction?: string;
+  memories?: unknown;
+  memoryEnabled?: boolean;
+  voiceCall?: boolean;
+  reasoningEnabled?: boolean;
+  parameters?: Partial<ModelParameters>;
 }
 
 interface OllamaMessage {
@@ -36,6 +50,7 @@ interface OllamaMessage {
 
 interface OllamaStreamChunk {
   message?: {
+    thinking?: string;
     content?: string;
   };
   error?: string;
@@ -74,7 +89,12 @@ export async function POST(req: NextRequest) {
     messages,
     attachments: topLevelAttachments,
     model,
-    systemInstruction,
+    customInstruction,
+    memories,
+    memoryEnabled,
+    voiceCall,
+    reasoningEnabled = false,
+    parameters,
   } = body;
 
   if (!model || typeof model !== 'string' || !model.trim()) {
@@ -91,24 +111,32 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const modelParameters = normalizeModelParameters(parameters);
+  const windowedMessages = sliceMessagesForContext(
+    messages,
+    modelParameters.contextWindow
+  );
+
   const ollamaMessages: OllamaMessage[] = [];
 
-  const trimmedInstruction = systemInstruction?.trim();
-  if (trimmedInstruction) {
-    ollamaMessages.push({
-      role: 'system',
-      content: trimmedInstruction,
-    });
-  }
+  ollamaMessages.push({
+    role: 'system',
+    content: buildFinalSystemPrompt(
+      customInstruction,
+      memories,
+      memoryEnabled,
+      voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
+    ),
+  });
 
-  for (let idx = 0; idx < messages.length; idx++) {
-    const msg = messages[idx];
+  for (let idx = 0; idx < windowedMessages.length; idx++) {
+    const msg = windowedMessages[idx];
     const textBlocks: string[] = [];
     const images: string[] = [];
 
     const msgAttachments = [
       ...(Array.isArray(msg.attachments) ? msg.attachments : []),
-      ...(idx === messages.length - 1 && Array.isArray(topLevelAttachments)
+      ...(idx === windowedMessages.length - 1 && Array.isArray(topLevelAttachments)
         ? topLevelAttachments
         : []),
     ];
@@ -166,10 +194,20 @@ export async function POST(req: NextRequest) {
     const ollamaRes = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: req.signal,
       body: JSON.stringify({
         model: model.trim(),
         messages: ollamaMessages,
         stream: true,
+        think: reasoningEnabled,
+        options: {
+          temperature: modelParameters.temperature,
+          top_p: modelParameters.topP,
+          num_predict: modelParameters.maxTokens,
+          ...(reasoningEnabled
+            ? { num_ctx: Math.max(8192, modelParameters.maxTokens * 2) }
+            : {}),
+        },
       }),
     });
 
@@ -209,6 +247,12 @@ export async function POST(req: NextRequest) {
             if (parsed.error) {
               controller.error(new Error(parsed.error));
               return;
+            }
+            const thinking = parsed.message?.thinking;
+            if (thinking) {
+              controller.enqueue(
+                encoder.encode(`<think>${thinking}</think>`)
+              );
             }
             const content = parsed.message?.content;
             if (content) {

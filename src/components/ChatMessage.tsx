@@ -13,6 +13,8 @@ import {
   FileText,
   FileCode,
   Image as ImageIcon,
+  ChevronDown,
+  Sparkles,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
@@ -21,6 +23,62 @@ import type { ChatMessage as ChatMessageType } from '@/types/chat';
 interface ChatMessageProps {
   message: ChatMessageType;
   isStreaming?: boolean;
+  reasoningEnabled?: boolean;
+}
+
+function splitThinkingContent(text: string, isStreaming: boolean) {
+  const answer: string[] = [];
+  const thinking: string[] = [];
+  const openingTag = /<think>/gi;
+  const closingTag = /<\/think>/gi;
+  let cursor = 0;
+  let hasUnclosedThinking = false;
+  let openingMatch: RegExpExecArray | null;
+
+  while ((openingMatch = openingTag.exec(text)) !== null) {
+    answer.push(text.slice(cursor, openingMatch.index));
+    closingTag.lastIndex = openingTag.lastIndex;
+    const closingMatch = closingTag.exec(text);
+    if (!closingMatch) {
+      let openThinking = text.slice(openingTag.lastIndex);
+      if (isStreaming) {
+        const partialClose = openThinking.toLowerCase().lastIndexOf('</');
+        if (
+          partialClose >= 0 &&
+          '</think>'.startsWith(openThinking.slice(partialClose).toLowerCase())
+        ) {
+          openThinking = openThinking.slice(0, partialClose);
+        }
+      }
+      thinking.push(openThinking);
+      hasUnclosedThinking = true;
+      cursor = text.length;
+      break;
+    }
+
+    thinking.push(text.slice(openingTag.lastIndex, closingMatch.index));
+    cursor = closingTag.lastIndex;
+    openingTag.lastIndex = cursor;
+  }
+
+  answer.push(text.slice(cursor));
+  let answerText = answer.join('');
+  if (isStreaming && !hasUnclosedThinking) {
+    const lowerText = answerText.toLowerCase();
+    const partialStart = lowerText.lastIndexOf('<');
+    if (partialStart >= 0) {
+      const partialTag = lowerText.slice(partialStart);
+      if ('<think>'.startsWith(partialTag) && partialTag.length < 7) {
+        answerText = answerText.slice(0, partialStart);
+      }
+    }
+  }
+
+  return {
+    answer: answerText,
+    thinking: thinking.join('\n\n'),
+    hasUnclosedThinking,
+  };
 }
 
 function CodeBlock({
@@ -43,19 +101,19 @@ function CodeBlock({
   }
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/90 px-3.5 py-1.5 text-xs text-zinc-400">
+    <div className="my-3 overflow-hidden rounded-xl border border-zinc-800 bg-[#09090b]">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-[#18181b] px-3.5 py-1.5 text-xs text-[#a1a1aa]">
         <span className="font-mono lowercase">{language || 'text'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors cursor-pointer"
+          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] hover:bg-[#27272a] hover:text-[#fafafa] transition-colors cursor-pointer"
           aria-label="Copy code"
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-emerald-400">Copied</span>
+              <Check className="h-3.5 w-3.5 text-[#34d399]" />
+              <span className="text-[#34d399]">Copied</span>
             </>
           ) : (
             <>
@@ -86,8 +144,27 @@ function CodeBlock({
   );
 }
 
-export function ChatMessage({ message, isStreaming = false }: ChatMessageProps) {
+export function ChatMessage({
+  message,
+  isStreaming = false,
+  reasoningEnabled = false,
+}: ChatMessageProps) {
+  const [thinkingExpandedOverride, setThinkingExpandedOverride] = useState<
+    boolean | null
+  >(null);
   const isUser = message.role === 'user';
+  const parsedContent = splitThinkingContent(message.text, isStreaming);
+  const answerText = parsedContent.answer;
+  const thinkingText = parsedContent.thinking;
+  const showThinkingPanel =
+    Boolean(thinkingText.trim()) || (reasoningEnabled && isStreaming);
+  const thinkingIsActive =
+    isStreaming &&
+    !answerText.trim() &&
+    (reasoningEnabled || Boolean(thinkingText.trim()));
+  const thinkingExpanded =
+    thinkingExpandedOverride ??
+    (isStreaming && !answerText.trim() && showThinkingPanel);
 
   if (isUser) {
     const attachments = message.attachments ?? [];
@@ -166,7 +243,48 @@ export function ChatMessage({ message, isStreaming = false }: ChatMessageProps) 
               : 'text-zinc-200 pt-1'
           }`}
         >
-          {message.text ? (
+          {showThinkingPanel && (
+            <section className="mb-3 overflow-hidden rounded-xl border border-amber-500/20 bg-amber-500/[0.04]">
+              <button
+                type="button"
+                onClick={() =>
+                  setThinkingExpandedOverride(!thinkingExpanded)
+                }
+                aria-expanded={thinkingExpanded}
+                className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/[0.06]"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>Thinking Process</span>
+                {thinkingIsActive && (
+                  <span className="ml-auto flex items-center gap-1.5 text-[10px] font-normal text-amber-400/80">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                    Thinking...
+                  </span>
+                )}
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                    thinkingExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {thinkingExpanded && (
+                <div className="max-h-72 overflow-y-auto border-t border-amber-500/15 px-3.5 py-3 text-xs leading-relaxed text-zinc-400">
+                  {thinkingText.trim() ? (
+                    <div className="whitespace-pre-wrap break-words">
+                      {thinkingText.trim()}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                      Waiting for the model to finish reasoning...
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {answerText.trim() ? (
             <div className="markdown-body space-y-3 break-words">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
@@ -288,10 +406,10 @@ export function ChatMessage({ message, isStreaming = false }: ChatMessageProps) 
                   },
                 }}
               >
-                {message.text}
+                {answerText}
               </ReactMarkdown>
             </div>
-          ) : isStreaming ? (
+          ) : isStreaming && !showThinkingPanel ? (
             <div className="flex items-center gap-1.5 py-2">
               <span className="h-2 w-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.3s]" />
               <span className="h-2 w-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.15s]" />
@@ -299,7 +417,7 @@ export function ChatMessage({ message, isStreaming = false }: ChatMessageProps) 
             </div>
           ) : null}
 
-          {isStreaming && message.text && (
+          {isStreaming && answerText.trim() && (
             <span className="inline-block ml-1 h-4 w-1.5 align-middle bg-blue-400 animate-pulse rounded-xs" />
           )}
         </div>

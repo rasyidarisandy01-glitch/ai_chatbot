@@ -25,12 +25,12 @@ export function BrandLogo({
           ? provider === 'ollama'
             ? 'bg-gradient-to-br from-emerald-500/20 to-teal-600/20 border-emerald-500/30 text-emerald-400'
             : 'bg-gradient-to-br from-blue-500/20 to-indigo-600/20 border-blue-500/30 text-blue-400'
-          : 'border-zinc-800/80 bg-zinc-900'
+          : 'border-zinc-800/80 bg-[#18181b]'
       }`
     : `flex h-7 w-7 items-center justify-center overflow-hidden rounded-lg shadow-sm ${
         imageError
           ? 'bg-gradient-to-br from-blue-500 to-indigo-600 text-white'
-          : 'bg-zinc-900'
+          : 'bg-[#18181b]'
       }`;
 
   return (

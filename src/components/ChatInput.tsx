@@ -17,6 +17,7 @@ import {
   FileText,
   FileCode,
   AlertCircle,
+  Phone,
 } from 'lucide-react';
 import {
   ACCEPTED_FILE_EXTENSIONS,
@@ -37,6 +38,7 @@ interface ChatInputProps {
   onRemoveAttachment: (id: string) => void;
   attachmentError?: string | null;
   onClearAttachmentError?: () => void;
+  onStartVoiceCall: () => void;
 }
 
 export function ChatInput({
@@ -51,6 +53,7 @@ export function ChatInput({
   onRemoveAttachment,
   attachmentError,
   onClearAttachmentError,
+  onStartVoiceCall,
 }: ChatInputProps) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -230,6 +233,17 @@ export function ChatInput({
               }
             >
               <Paperclip className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onStartVoiceCall}
+              disabled={isStreaming}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+              aria-label="Start voice call"
+              title="Start voice call (Alt+V)"
+            >
+              <Phone className="h-4 w-4" />
             </button>
 
             <textarea

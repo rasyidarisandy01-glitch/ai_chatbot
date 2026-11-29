@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Check,
   SlidersHorizontal,
+  Sparkles,
   Cpu,
   KeyRound,
   Loader2,
@@ -14,8 +15,10 @@ import {
   HardDrive,
   Settings2,
   Keyboard,
+  Moon,
+  Sun,
+  Brain,
 } from 'lucide-react';
-import { DEFAULT_SYSTEM_INSTRUCTION } from '@/lib/constants';
 import type { ModelId, ModelOption, ProviderMode } from '@/types/chat';
 
 interface HeaderProps {
@@ -26,12 +29,19 @@ interface HeaderProps {
   modelsError: string | null;
   selectedModel: ModelId;
   onSelectModel: (model: ModelId) => void;
-  systemInstruction: string;
-  onOpenSystemInstruction: () => void;
+  reasoningEnabled: boolean;
+  onToggleReasoning: () => void;
+  customInstruction: string;
+  onOpenCustomInstruction: () => void;
+  hasCustomParameters: boolean;
+  onOpenModelParameters: () => void;
   hasCustomApiKey: boolean;
   onOpenApiKeyModal: () => void;
   onOpenOllamaSettings: () => void;
   onOpenShortcutsModal: () => void;
+  memoryCount: number;
+  onOpenMemoryModal: () => void;
+  onToggleTheme: () => void;
   onToggleSidebar: () => void;
   disabled?: boolean;
 }
@@ -52,12 +62,19 @@ export function Header({
   modelsError,
   selectedModel,
   onSelectModel,
-  systemInstruction,
-  onOpenSystemInstruction,
+  reasoningEnabled,
+  onToggleReasoning,
+  customInstruction,
+  onOpenCustomInstruction,
+  hasCustomParameters,
+  onOpenModelParameters,
   hasCustomApiKey,
   onOpenApiKeyModal,
   onOpenOllamaSettings,
   onOpenShortcutsModal,
+  memoryCount,
+  onOpenMemoryModal,
+  onToggleTheme,
   onToggleSidebar,
   disabled = false,
 }: HeaderProps) {
@@ -68,9 +85,7 @@ export function Header({
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const currentModel = models.find((m) => m.id === selectedModel) ?? models[0];
-  const hasCustomInstruction =
-    systemInstruction.trim() !== '' &&
-    systemInstruction.trim() !== DEFAULT_SYSTEM_INSTRUCTION.trim();
+  const hasCustomInstruction = customInstruction.trim() !== '';
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -354,9 +369,27 @@ export function Header({
             </div>
           )}
         </div>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onToggleReasoning}
+          aria-pressed={reasoningEnabled}
+          aria-keyshortcuts="Alt+G"
+          aria-label={`Reasoning ${reasoningEnabled ? 'ON' : 'OFF'}`}
+          title={`Reasoning ${reasoningEnabled ? 'ON' : 'OFF'} — toggle with Alt+G`}
+          className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+            reasoningEnabled
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+              : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-200'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Reasoning</span>
+          <span>{reasoningEnabled ? 'ON' : 'OFF'}</span>
+        </button>
       </div>
 
-      {/* Right Controls: Provider Settings, System Instruction, Shortcuts */}
+      {/* Right Controls: Provider Settings, Parameters, Custom Instruction, Shortcuts */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {provider === 'gemini' ? (
           <button
@@ -366,7 +399,7 @@ export function Header({
             title="Configure Gemini API Key"
           >
             <KeyRound className="h-4 w-4 text-zinc-400" />
-            <span className="hidden md:inline">API Key</span>
+            <span className="hidden xl:inline">API Key</span>
             {hasCustomApiKey && (
               <span
                 className="h-2 w-2 rounded-full bg-emerald-400"
@@ -395,23 +428,42 @@ export function Header({
               }`}
             />
             <Settings2 className="h-4 w-4 text-zinc-400" />
-            <span className="hidden md:inline">Ollama URL</span>
+            <span className="hidden xl:inline">Ollama URL</span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={onOpenSystemInstruction}
+          onClick={onOpenModelParameters}
           className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
-          title="Configure System Instruction (Alt+I)"
+          title="Model parameters (Alt+P)"
+          aria-keyshortcuts="Alt+P"
         >
           <SlidersHorizontal className="h-4 w-4 text-zinc-400" />
-          <span className="hidden sm:inline">System Instruction</span>
-          <span className="sm:hidden">Persona</span>
+          <span className="hidden xl:inline">Parameters</span>
+          {hasCustomParameters && (
+            <span
+              className="h-2 w-2 rounded-full bg-blue-400"
+              title="Custom model parameters active"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCustomInstruction}
+          className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+          title="Configure Custom Instruction (Alt+I)"
+          aria-label="Custom Instruction"
+          aria-keyshortcuts="Alt+I"
+        >
+          <Sparkles className="h-4 w-4 text-zinc-400" />
+          <span className="hidden xl:inline">Custom Instruction</span>
+          <span className="xl:hidden">Custom</span>
           {hasCustomInstruction && (
             <span
               className="h-2 w-2 rounded-full bg-blue-400"
-              title="Custom system instruction active"
+              title="Custom instruction active"
             />
           )}
         </button>
@@ -424,6 +476,32 @@ export function Header({
           aria-label="Keyboard shortcuts"
         >
           <Keyboard className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenMemoryModal}
+          className="relative flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-2 text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          title={`Persistent memory${memoryCount ? ` (${memoryCount})` : ''} — Alt+Y`}
+          aria-label={`Persistent memory, ${memoryCount} saved ${memoryCount === 1 ? 'memory' : 'memories'}`}
+          aria-keyshortcuts="Alt+Y"
+        >
+          <Brain className="h-4 w-4" />
+          {memoryCount > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-zinc-950 bg-blue-600 px-1 text-[9px] font-semibold leading-none text-white">
+              {memoryCount > 99 ? '99+' : memoryCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+          title="Toggle theme (Alt+T)"
+          aria-label="Toggle dark or light theme"
+          aria-keyshortcuts="Alt+T"
+        >
+          <Sun className="hidden h-4 w-4 dark:block" />
+          <Moon className="h-4 w-4 dark:hidden" />
         </button>
       </div>
     </header>
