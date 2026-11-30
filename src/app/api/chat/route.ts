@@ -40,6 +40,7 @@ interface ChatRequestBody {
   memoryEnabled?: boolean;
   voiceCall?: boolean;
   reasoningEnabled?: boolean;
+  webSearchEnabled?: boolean;
   searchResults?: unknown;
   searchDate?: string;
   parameters?: Partial<ModelParameters>;
@@ -92,6 +93,7 @@ export async function POST(req: NextRequest) {
     memoryEnabled,
     voiceCall,
     reasoningEnabled = false,
+    webSearchEnabled = false,
     searchResults,
     searchDate,
     parameters,
@@ -202,6 +204,21 @@ export async function POST(req: NextRequest) {
         .join('\n\n'),
       ...samplingConfig,
     };
+    const configWithFeatures = {
+      ...baseConfig,
+      ...(webSearchEnabled
+        ? {
+            tools: [{ googleSearch: {} }],
+          }
+        : {}),
+      ...(reasoningEnabled
+        ? {
+            thinkingConfig: {
+              thinkingBudget: -1,
+            },
+          }
+        : {}),
+    };
     let responseStream: Awaited<
       ReturnType<typeof ai.models.generateContentStream>
     >;
@@ -209,16 +226,7 @@ export async function POST(req: NextRequest) {
       responseStream = await ai.models.generateContentStream({
         model: model.trim(),
         contents,
-        config: {
-          ...baseConfig,
-          ...(reasoningEnabled
-            ? {
-                thinkingConfig: {
-                  thinkingBudget: -1,
-                },
-              }
-            : {}),
-        },
+        config: configWithFeatures,
       });
     } catch (error) {
       if (!isInvalidArgumentError(error)) throw error;
@@ -233,11 +241,33 @@ export async function POST(req: NextRequest) {
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
+          const sources = new Map<string, { title: string; uri: string }>();
           for await (const chunk of responseStream) {
             const text = chunk.text;
             if (text) {
               controller.enqueue(encoder.encode(text));
             }
+            const groundingChunks =
+              chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+            for (const groundingChunk of groundingChunks ?? []) {
+              const web = groundingChunk.web;
+              if (!web?.uri || sources.has(web.uri)) continue;
+              let hostname: string;
+              try {
+                hostname = new URL(web.uri).hostname;
+              } catch {
+                continue;
+              }
+              sources.set(web.uri, {
+                title: web.title?.trim() || hostname,
+                uri: web.uri,
+              });
+            }
+          }
+          if (sources.size > 0) {
+            controller.enqueue(
+              encoder.encode(`<sources>${JSON.stringify([...sources.values()])}</sources>`)
+            );
           }
           controller.close();
         } catch (streamError) {
