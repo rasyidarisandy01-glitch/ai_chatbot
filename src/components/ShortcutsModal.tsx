@@ -25,6 +25,7 @@ const SHORTCUT_GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ['Alt', 'I'], description: 'Toggle Custom Instruction modal' },
       { keys: ['Alt', 'P'], description: 'Toggle Model Parameters panel' },
       { keys: ['Alt', 'G'], description: 'Toggle Reasoning mode for this conversation' },
+      { keys: ['Alt', 'W'], description: 'Toggle Web Search for this conversation' },
       { keys: ['Alt', 'T'], description: 'Toggle Dark / Light theme' },
       { keys: ['Alt', 'Y'], description: 'Open Persistent Memory' },
       { keys: ['Alt', 'V'], description: 'Open / close Voice Call Mode' },

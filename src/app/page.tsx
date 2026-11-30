@@ -42,7 +42,6 @@ import {
 } from '@/lib/constants';
 import {
   DEFAULT_MODEL_PARAMETERS,
-  modelParametersEqual,
   normalizeModelParameters,
   readStoredModelParameters,
   sliceMessagesForContext,
@@ -58,6 +57,11 @@ import {
   readStoredMemories,
   type MemoryItem,
 } from '@/lib/memory';
+import { parseGroundingResponse } from '@/lib/groundingSources';
+import {
+  normalizeWebSearchResults,
+  toGroundingSources,
+} from '@/lib/webSearch';
 import {
   CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY,
   LEGACY_CUSTOM_INSTRUCTION_STORAGE_KEY,
@@ -70,6 +74,7 @@ import type {
   ModelOption,
   ModelParameters,
   ProviderMode,
+  WebSearchResult,
 } from '@/types/chat';
 
 function createId(): string {
@@ -84,7 +89,8 @@ function createEmptySession(
   model: ModelId = '',
   customInstruction = '',
   modelParameters: ModelParameters = DEFAULT_MODEL_PARAMETERS,
-  reasoningEnabled = false
+  reasoningEnabled = false,
+  webSearchEnabled = false
 ): ChatSession {
   return {
     id: createId(),
@@ -96,6 +102,7 @@ function createEmptySession(
     isCustomInstructionLocked: false,
     modelParameters: normalizeModelParameters(modelParameters),
     reasoningEnabled,
+    webSearchEnabled,
     updatedAt: Date.now(),
   };
 }
@@ -142,6 +149,8 @@ const STARTER_PROMPTS = [
 ];
 
 const DEFAULT_REASONING_STORAGE_KEY = 'nyx_default_reasoning';
+const DEFAULT_WEB_SEARCH_STORAGE_KEY = 'nyx_default_web_search';
+const TAVILY_API_KEY_STORAGE_KEY = 'nyx_tavily_api_key';
 
 type StoredChatSession = ChatSession & { systemInstruction?: string };
 
@@ -151,6 +160,8 @@ export default function HomePage() {
   const [isHydrated, setIsHydrated] = useState(false);
 
   const [apiKey, setApiKey] = useState('');
+  const [tavilyApiKey, setTavilyApiKey] = useState('');
+  const [serverTavilyConfigured, setServerTavilyConfigured] = useState(false);
   const [ollamaUrl, setOllamaUrl] = useState(DEFAULT_OLLAMA_URL);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(true);
@@ -180,6 +191,7 @@ export default function HomePage() {
     DEFAULT_MODEL_PARAMETERS
   );
   const [defaultReasoningEnabled, setDefaultReasoningEnabled] = useState(false);
+  const [defaultWebSearchEnabled, setDefaultWebSearchEnabled] = useState(false);
   const [modelParametersError, setModelParametersError] = useState<
     string | null
   >(null);
@@ -194,6 +206,7 @@ export default function HomePage() {
   const [configurationToast, setConfigurationToast] = useState<string | null>(
     null
   );
+  const [isSearchingWeb, setIsSearchingWeb] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
@@ -223,6 +236,26 @@ export default function HomePage() {
     endCall: endVoiceCall,
     startCall: startVoiceCall,
   } = voiceCall;
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/search', { method: 'GET', cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const status = (await response.json()) as {
+          tavilyConfigured?: unknown;
+        };
+        if (!cancelled) {
+          setServerTavilyConfigured(status.tavilyConfigured === true);
+        }
+      })
+      .catch(() => {
+        // The key saved in localStorage still determines client-side status.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useLayoutEffect(() => {
     let theme: 'dark' | 'light' = 'dark';
@@ -299,7 +332,7 @@ export default function HomePage() {
     }, 4500);
   }, []);
 
-  function showConfigurationToast(message: string) {
+  const showConfigurationToast = useCallback((message: string) => {
     if (configurationToastTimeoutRef.current) {
       clearTimeout(configurationToastTimeoutRef.current);
     }
@@ -308,7 +341,7 @@ export default function HomePage() {
       setConfigurationToast(null);
       configurationToastTimeoutRef.current = null;
     }, 3000);
-  }
+  }, []);
 
   function persistMemories(next: MemoryItem[]): boolean {
     try {
@@ -474,6 +507,20 @@ export default function HomePage() {
       } catch {
         setDefaultReasoningEnabled(false);
       }
+      let defaultWebSearch = false;
+      try {
+        const savedDefault = localStorage.getItem(
+          DEFAULT_WEB_SEARCH_STORAGE_KEY
+        );
+        if (savedDefault === null) {
+          localStorage.setItem(DEFAULT_WEB_SEARCH_STORAGE_KEY, 'false');
+        } else {
+          defaultWebSearch = savedDefault === 'true';
+        }
+        setDefaultWebSearchEnabled(defaultWebSearch);
+      } catch {
+        setDefaultWebSearchEnabled(false);
+      }
       let defaultInstruction = '';
       let hasStoredInstructionDefault = false;
       try {
@@ -503,6 +550,13 @@ export default function HomePage() {
       try {
         storedKey = localStorage.getItem(API_KEY_STORAGE_KEY)?.trim() ?? '';
         setApiKey(storedKey);
+      } catch {
+        // Ignore storage read errors
+      }
+      try {
+        setTavilyApiKey(
+          localStorage.getItem(TAVILY_API_KEY_STORAGE_KEY)?.trim() ?? ''
+        );
       } catch {
         // Ignore storage read errors
       }
@@ -572,6 +626,10 @@ export default function HomePage() {
                     typeof s.reasoningEnabled === 'boolean'
                       ? s.reasoningEnabled
                       : defaultReasoning,
+                  webSearchEnabled:
+                    typeof s.webSearchEnabled === 'boolean'
+                      ? s.webSearchEnabled
+                      : defaultWebSearch,
                 };
               });
             if (normalized.length === 0) {
@@ -597,7 +655,8 @@ export default function HomePage() {
         '',
         defaultInstruction,
         storedParams,
-        defaultReasoning
+        defaultReasoning,
+        defaultWebSearch
       );
       setSessions([initial]);
       setActiveSessionId(initial.id);
@@ -629,11 +688,9 @@ export default function HomePage() {
   const activeModelParameters = normalizeModelParameters(
     activeSession?.modelParameters ?? DEFAULT_MODEL_PARAMETERS
   );
-  const hasCustomParameters = !modelParametersEqual(
-    activeModelParameters,
-    DEFAULT_MODEL_PARAMETERS
-  );
   const activeProvider: ProviderMode = activeSession?.provider ?? 'gemini';
+  const tavilyConfigured =
+    Boolean(tavilyApiKey.trim()) || serverTavilyConfigured;
   const fallbackModel = pickDefaultModel(models, activeProvider);
   const effectiveModel =
     activeSession?.model && models.some((m) => m.id === activeSession.model)
@@ -665,6 +722,22 @@ export default function HomePage() {
     }
     if (activeProvider === 'gemini') {
       void fetchAvailableModels('gemini', nextKey, ollamaUrl);
+    }
+  }
+
+  function handleSaveTavilyApiKey(nextKey: string) {
+    const trimmedKey = nextKey.trim();
+    setTavilyApiKey(trimmedKey);
+    try {
+      if (trimmedKey) {
+        localStorage.setItem(TAVILY_API_KEY_STORAGE_KEY, trimmedKey);
+      } else {
+        localStorage.removeItem(TAVILY_API_KEY_STORAGE_KEY);
+      }
+    } catch {
+      showConfigurationToast(
+        'Unable to save the Tavily key in this browser. You can configure it in .env.local instead.'
+      );
     }
   }
 
@@ -710,7 +783,8 @@ export default function HomePage() {
       effectiveModel,
       defaultCustomInstruction,
       globalModelParams,
-      defaultReasoningEnabled
+      defaultReasoningEnabled,
+      defaultWebSearchEnabled
     );
     setSessions((prev) => [newSession, ...prev]);
     setActiveSessionId(newSession.id);
@@ -725,6 +799,7 @@ export default function HomePage() {
     defaultCustomInstruction,
     globalModelParams,
     defaultReasoningEnabled,
+    defaultWebSearchEnabled,
   ]);
 
   const handleSelectSession = useCallback(
@@ -749,7 +824,8 @@ export default function HomePage() {
           fallbackModel,
           defaultCustomInstruction,
           globalModelParams,
-          defaultReasoningEnabled
+          defaultReasoningEnabled,
+          defaultWebSearchEnabled
         );
         setActiveSessionId(fresh.id);
         return [fresh];
@@ -797,6 +873,29 @@ export default function HomePage() {
       )
     );
   }, [activeSession, isStreaming]);
+
+  const handleToggleWebSearch = useCallback(() => {
+    if (!activeSession || isStreaming) return;
+    const webSearchEnabled = !activeSession.webSearchEnabled;
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === activeSession.id
+          ? { ...session, webSearchEnabled, updatedAt: Date.now() }
+          : session
+      )
+    );
+    try {
+      localStorage.setItem(
+        DEFAULT_WEB_SEARCH_STORAGE_KEY,
+        String(webSearchEnabled)
+      );
+      setDefaultWebSearchEnabled(webSearchEnabled);
+    } catch {
+      showConfigurationToast(
+        'Web Search changed for this conversation, but its default could not be saved.'
+      );
+    }
+  }, [activeSession, isStreaming, showConfigurationToast]);
 
   function handleSaveDefaultModelParameters(next: ModelParameters) {
     const normalized = normalizeModelParameters(next);
@@ -885,6 +984,8 @@ export default function HomePage() {
             target.tagName === 'SELECT' ||
             target.isContentEditable)
       );
+
+      if (target?.dataset.messageEdit === 'true') return;
 
       if (isVoiceCallOpen && e.code === 'Space' && !isEditing && !e.repeat) {
         e.preventDefault();
@@ -980,6 +1081,15 @@ export default function HomePage() {
         if (!anyModalOpen && !isStreaming) {
           e.preventDefault();
           handleToggleReasoning();
+        }
+        return;
+      }
+
+      // Alt+W -> Toggle Web Search for the active conversation
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        if (activeProvider === 'gemini' && !anyModalOpen && !isStreaming) {
+          e.preventDefault();
+          handleToggleWebSearch();
         }
         return;
       }
@@ -1119,6 +1229,7 @@ export default function HomePage() {
     handleToggleTheme,
     isStreaming,
     handleToggleReasoning,
+    handleToggleWebSearch,
     handleNewChat,
     handleChangeProvider,
     activeProvider,
@@ -1152,10 +1263,18 @@ export default function HomePage() {
       voiceCall?: boolean;
       onController?: (controller: AbortController) => void;
       onText?: (delta: string) => void;
+      rerunFrom?: {
+        messagesBefore: ChatMessageType[];
+        userMessage: ChatMessageType;
+      };
     } = {}
   ) {
     const promptText = (overrideText ?? input).trim();
-    const attachmentsToSend = overrideText ? [] : pendingAttachments;
+    const attachmentsToSend = options.rerunFrom
+      ? options.rerunFrom.userMessage.attachments ?? []
+      : overrideText
+        ? []
+        : pendingAttachments;
     if (
       (!promptText && attachmentsToSend.length === 0) ||
       isStreaming ||
@@ -1173,12 +1292,17 @@ export default function HomePage() {
       activeSession.modelParameters
     );
 
-    const userMsg = createMessage('user', promptText, attachmentsToSend);
+    const userMsg =
+      options.rerunFrom?.userMessage ??
+      createMessage('user', promptText, attachmentsToSend);
     const assistantMsg = createMessage('model', '');
     const assistantMsgId = assistantMsg.id;
 
     const historyForApi = sliceMessagesForContext(
-      [...activeSession.messages, userMsg]
+      [
+        ...(options.rerunFrom?.messagesBefore ?? activeSession.messages),
+        userMsg,
+      ]
         .filter((m) => !m.isError)
         .map((m) => ({
           role: m.role,
@@ -1200,7 +1324,10 @@ export default function HomePage() {
       targetParams.contextWindow
     );
 
-    const isFirstUserMessage = activeSession.messages.length === 0;
+    const messagesBefore = options.rerunFrom?.messagesBefore ?? activeSession.messages;
+    const isFirstUserMessage = !messagesBefore.some(
+      (message) => message.role === 'user' && !message.isError
+    );
     const titleSeed =
       promptText || attachmentsToSend[0]?.name || 'New Chat';
     const nextTitle = isFirstUserMessage
@@ -1225,7 +1352,7 @@ export default function HomePage() {
               provider: targetProvider,
               model: targetModel,
               title: nextTitle,
-              messages: [...s.messages, userMsg, assistantMsg],
+              messages: [...messagesBefore, userMsg, assistantMsg],
               updatedAt: Date.now(),
             }
           : s
@@ -1234,8 +1361,74 @@ export default function HomePage() {
 
     let accumulated = '';
     let reportedVoiceText = '';
+    let webSearchResults: WebSearchResult[] = [];
+    let webSearchDate: string | undefined;
 
     try {
+      if (activeSession.webSearchEnabled && promptText) {
+        setIsSearchingWeb(true);
+        try {
+          const searchHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (tavilyApiKey.trim()) {
+            searchHeaders['x-tavily-api-key'] = tavilyApiKey.trim();
+          }
+          const searchResponse = await fetch('/api/search', {
+            method: 'POST',
+            headers: searchHeaders,
+            signal: controller.signal,
+            body: JSON.stringify({ query: promptText }),
+          });
+          if (!searchResponse.ok) {
+            throw new Error(`Web search returned status ${searchResponse.status}.`);
+          }
+          const searchData = (await searchResponse.json()) as {
+            results?: unknown;
+            date?: string;
+            warning?: string;
+          };
+          webSearchResults = normalizeWebSearchResults(searchData.results);
+          webSearchDate = searchData.date;
+          if (webSearchResults.length > 0) {
+            const sources = toGroundingSources(webSearchResults);
+            setSessions((prev) =>
+              prev.map((session) =>
+                session.id === targetSessionId
+                  ? {
+                      ...session,
+                      messages: session.messages.map((message) =>
+                        message.id === assistantMsgId
+                          ? { ...message, sources }
+                          : message
+                      ),
+                    }
+                  : session
+              )
+            );
+            if (searchData.warning) {
+              showConfigurationToast(
+                'Some search providers were unavailable; using the results we found.'
+              );
+            }
+          } else {
+            showConfigurationToast(
+              searchData.warning
+                ? 'Web Search is unavailable; continuing without search results.'
+                : 'No web results found; continuing without search results.'
+            );
+          }
+        } catch (searchError) {
+          if (controller.signal.aborted) throw searchError;
+          webSearchResults = [];
+          showConfigurationToast(
+            'Web Search is unavailable; continuing without search results.'
+          );
+        } finally {
+          setIsSearchingWeb(false);
+        }
+      }
+
       const endpoint =
         targetProvider === 'ollama' ? '/api/ollama/chat' : '/api/chat';
       const headers: Record<string, string> = {
@@ -1261,6 +1454,12 @@ export default function HomePage() {
           memoryEnabled: targetMemoryEnabled,
           voiceCall: options.voiceCall === true,
           parameters: targetParams,
+          ...(webSearchResults.length > 0
+            ? {
+                searchResults: webSearchResults,
+                searchDate: webSearchDate,
+              }
+            : {}),
         }),
       });
 
@@ -1289,7 +1488,12 @@ export default function HomePage() {
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
 
-        const snapshot = parseMemoryResponse(accumulated, true).text;
+        const memorySnapshot = parseMemoryResponse(accumulated, true);
+        const groundingSnapshot = parseGroundingResponse(
+          memorySnapshot.text,
+          true
+        );
+        const snapshot = groundingSnapshot.text;
         if (options.voiceCall && options.onText) {
           const delta = snapshot.slice(reportedVoiceText.length);
           if (delta) options.onText(delta);
@@ -1302,7 +1506,15 @@ export default function HomePage() {
                   ...s,
                   updatedAt: Date.now(),
                   messages: s.messages.map((m) =>
-                    m.id === assistantMsgId ? { ...m, text: snapshot } : m
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          text: snapshot,
+                          ...(groundingSnapshot.sources.length > 0
+                            ? { sources: groundingSnapshot.sources }
+                            : {}),
+                        }
+                      : m
                   ),
                 }
               : s
@@ -1317,7 +1529,8 @@ export default function HomePage() {
       }
 
       const parsedResponse = parseMemoryResponse(accumulated);
-      const finalResponse = parsedResponse.text;
+      const parsedGrounding = parseGroundingResponse(parsedResponse.text);
+      const finalResponse = parsedGrounding.text;
       if (options.voiceCall && options.onText) {
         const delta = finalResponse.slice(reportedVoiceText.length);
         if (delta) options.onText(delta);
@@ -1329,7 +1542,15 @@ export default function HomePage() {
                 ...s,
                 updatedAt: Date.now(),
                 messages: s.messages.map((m) =>
-                  m.id === assistantMsgId ? { ...m, text: finalResponse } : m
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        text: finalResponse,
+                        ...(parsedGrounding.sources.length > 0
+                          ? { sources: parsedGrounding.sources }
+                          : {}),
+                      }
+                    : m
                 ),
               }
             : s
@@ -1391,12 +1612,51 @@ export default function HomePage() {
         )
       );
     } finally {
+      setIsSearchingWeb(false);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
       setIsStreaming(false);
       setStreamingMessageId(null);
     }
+  }
+
+  function handleEditAndRerun(index: number, text: string) {
+    if (!activeSession || isStreaming) return;
+    const originalMessage = activeSession.messages[index];
+    if (!originalMessage || originalMessage.role !== 'user') return;
+
+    const userMessage: ChatMessageType = {
+      ...originalMessage,
+      text,
+      isError: false,
+    };
+    void sendMessage(text, {
+      rerunFrom: {
+        messagesBefore: activeSession.messages.slice(0, index),
+        userMessage,
+      },
+    });
+  }
+
+  function handleRegenerate(index: number) {
+    if (!activeSession || isStreaming) return;
+    const messages = activeSession.messages;
+    if (messages[index]?.role !== 'model') return;
+
+    let userIndex = index - 1;
+    while (userIndex >= 0 && messages[userIndex].role !== 'user') {
+      userIndex -= 1;
+    }
+    if (userIndex < 0) return;
+
+    const userMessage = messages[userIndex];
+    void sendMessage(userMessage.text, {
+      rerunFrom: {
+        messagesBefore: messages.slice(0, userIndex),
+        userMessage,
+      },
+    });
   }
 
   return (
@@ -1424,15 +1684,21 @@ export default function HomePage() {
           modelsError={modelsError}
           selectedModel={effectiveModel}
           onSelectModel={handleSelectModel}
+          temperature={activeModelParameters.temperature}
           customInstruction={activeSession?.customInstruction ?? ''}
+          customInstructionLocked={
+            activeSession?.isCustomInstructionLocked ?? false
+          }
           reasoningEnabled={
             activeSession?.reasoningEnabled ?? defaultReasoningEnabled
           }
           onToggleReasoning={handleToggleReasoning}
+          webSearchEnabled={activeSession?.webSearchEnabled ?? defaultWebSearchEnabled}
+          tavilyConfigured={tavilyConfigured}
+          onToggleWebSearch={handleToggleWebSearch}
           onOpenCustomInstruction={() =>
             setCustomInstructionModalOpen(true)
           }
-          hasCustomParameters={hasCustomParameters}
           onOpenModelParameters={() => setParametersModalOpen(true)}
           hasCustomApiKey={Boolean(apiKey.trim())}
           onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
@@ -1444,6 +1710,38 @@ export default function HomePage() {
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           disabled={isStreaming}
         />
+
+        {(activeSession?.webSearchEnabled ?? defaultWebSearchEnabled) &&
+          !tavilyConfigured && (
+            <div className="border-b border-amber-500/20 bg-amber-950/25 px-4 py-2.5">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span>
+                  Web Search requires a Tavily API Key to fetch live internet results.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setApiKeyModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-medium text-amber-200 transition-colors hover:bg-amber-500/25"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Add Tavily Key
+                </button>
+              </div>
+            </div>
+          )}
+
+        {isSearchingWeb && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-b border-blue-500/10 bg-blue-500/[0.03] px-4 py-2"
+          >
+            <div className="mx-auto flex max-w-3xl items-center gap-2 text-xs text-zinc-400">
+              <span className="h-3 w-3 animate-spin rounded-full border border-zinc-600 border-t-blue-400" />
+              Searching the web...
+            </div>
+          </div>
+        )}
 
         {modelsError && !isLoadingModels && (
           <div className="border-b border-amber-500/20 bg-amber-950/30 px-4 py-2.5">
@@ -1491,18 +1789,21 @@ export default function HomePage() {
             </div>
           ) : activeSession && activeSession.messages.length > 0 ? (
             <div className="mx-auto max-w-3xl py-6 space-y-2">
-              {activeSession.messages.map((msg) => (
+              {activeSession.messages.map((msg, index) => (
                 <ChatMessage
                   key={msg.id}
                   message={msg}
+                  index={index}
                   isStreaming={isStreaming && msg.id === streamingMessageId}
                   reasoningEnabled={activeSession.reasoningEnabled}
+                  onEditRerun={handleEditAndRerun}
+                  onRegenerate={handleRegenerate}
                 />
               ))}
               <div ref={messagesEndRef} className="h-4" />
             </div>
           ) : (
-            <div className="flex h-full flex-col items-center justify-center px-4 py-12">
+            <div className="flex min-h-full flex-col items-center justify-center px-4 py-10 sm:py-12">
               <BrandLogo
                 size="lg"
                 provider={activeProvider}
@@ -1517,7 +1818,7 @@ export default function HomePage() {
                   : 'Ask a question, paste code to review, or configure a Custom Instruction in the header.'}
               </p>
 
-              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="mt-8 flex w-full max-w-3xl flex-wrap justify-center gap-2.5">
                 {STARTER_PROMPTS.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -1525,20 +1826,19 @@ export default function HomePage() {
                       key={item.title}
                       type="button"
                       onClick={() => void sendMessage(item.prompt)}
-                      className="flex flex-col items-start gap-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4 text-left hover:bg-zinc-900 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-all cursor-pointer"
+                      title={item.prompt}
+                      aria-label={`${item.title}: ${item.prompt}`}
+                      className="inline-flex max-w-full items-center gap-2 rounded-full border border-zinc-800/80 bg-zinc-900/35 px-4 py-2.5 text-left text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-900/80 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                     >
                       <Icon
-                        className={`h-4 w-4 ${
+                        className={`h-3.5 w-3.5 shrink-0 ${
                           activeProvider === 'ollama'
                             ? 'text-emerald-400'
                             : 'text-blue-400'
                         }`}
                       />
-                      <span className="text-xs font-semibold text-zinc-200">
+                      <span className="truncate">
                         {item.title}
-                      </span>
-                      <span className="text-xs text-zinc-400 line-clamp-3 leading-relaxed">
-                        {item.prompt}
                       </span>
                     </button>
                   );
@@ -1593,8 +1893,10 @@ export default function HomePage() {
         <ApiKeyModal
           isOpen={apiKeyModalOpen}
           currentApiKey={apiKey}
+          currentTavilyApiKey={tavilyApiKey}
           onClose={() => setApiKeyModalOpen(false)}
           onSave={handleSaveApiKey}
+          onSaveTavilyKey={handleSaveTavilyApiKey}
         />
       )}
 

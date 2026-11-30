@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -15,6 +15,9 @@ import {
   Image as ImageIcon,
   ChevronDown,
   Sparkles,
+  Pencil,
+  RotateCcw,
+  ExternalLink,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
@@ -22,8 +25,11 @@ import type { ChatMessage as ChatMessageType } from '@/types/chat';
 
 interface ChatMessageProps {
   message: ChatMessageType;
+  index: number;
   isStreaming?: boolean;
   reasoningEnabled?: boolean;
+  onEditRerun: (index: number, text: string) => void;
+  onRegenerate: (index: number) => void;
 }
 
 function splitThinkingContent(text: string, isStreaming: boolean) {
@@ -146,12 +152,20 @@ function CodeBlock({
 
 export function ChatMessage({
   message,
+  index,
   isStreaming = false,
   reasoningEnabled = false,
+  onEditRerun,
+  onRegenerate,
 }: ChatMessageProps) {
   const [thinkingExpandedOverride, setThinkingExpandedOverride] = useState<
     boolean | null
   >(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.text);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const isUser = message.role === 'user';
   const parsedContent = splitThinkingContent(message.text, isStreaming);
   const answerText = parsedContent.answer;
@@ -166,11 +180,32 @@ export function ChatMessage({
     thinkingExpandedOverride ??
     (isStreaming && !answerText.trim() && showThinkingPanel);
 
+  useEffect(() => {
+    if (!isEditing || !editTextareaRef.current) return;
+    const textarea = editTextareaRef.current;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 400)}px`;
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }, [isEditing]);
+
+  async function copyMessage() {
+    try {
+      await navigator.clipboard.writeText(isUser ? message.text : answerText);
+      setCopied(true);
+      setCopyError(false);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopyError(true);
+      window.setTimeout(() => setCopyError(false), 2500);
+    }
+  }
+
   if (isUser) {
     const attachments = message.attachments ?? [];
     return (
       <div className="flex justify-end px-4 py-2">
-        <div className="flex max-w-[85%] sm:max-w-[75%] items-start gap-3">
+        <div className="group flex max-w-[92%] sm:max-w-[80%] items-start gap-3">
           <div className="flex flex-col items-end gap-2">
             {attachments.length > 0 && (
               <div className="flex flex-wrap justify-end gap-2">
@@ -211,9 +246,99 @@ export function ChatMessage({
               </div>
             )}
 
-            {message.text && (
+            {isEditing ? (
+              <div className="w-full min-w-[min(70vw,20rem)] max-w-2xl space-y-2">
+                <textarea
+                  ref={editTextareaRef}
+                  rows={1}
+                  value={editDraft}
+                  onChange={(event) => {
+                    setEditDraft(event.target.value);
+                    const textarea = event.currentTarget;
+                    textarea.style.height = 'auto';
+                    textarea.style.height = `${Math.min(
+                      textarea.scrollHeight,
+                      400
+                    )}px`;
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault();
+                      if (editDraft.trim() || attachments.length > 0) {
+                        setIsEditing(false);
+                        onEditRerun(index, editDraft);
+                      }
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setEditDraft(message.text);
+                      setIsEditing(false);
+                    }
+                  }}
+                  data-message-edit="true"
+                  aria-label="Edit your message"
+                  className="max-h-[400px] min-h-24 w-full resize-none rounded-2xl border border-blue-500/50 bg-white px-4 py-3 text-sm leading-relaxed text-zinc-900 shadow-sm outline-none ring-1 ring-blue-500/20 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditDraft(message.text);
+                      setIsEditing(false);
+                    }}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editDraft.trim() && attachments.length === 0}
+                    onClick={() => {
+                      setIsEditing(false);
+                      onEditRerun(index, editDraft);
+                    }}
+                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Save &amp; Rerun
+                  </button>
+                </div>
+              </div>
+            ) : message.text ? (
               <div className="rounded-2xl rounded-tr-sm bg-zinc-800/95 px-4 py-3 text-sm leading-relaxed text-zinc-100 shadow-xs whitespace-pre-wrap break-words">
                 {message.text}
+              </div>
+            ) : null}
+            {!isEditing && (
+              <div className="flex items-center gap-1 self-end opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                <button
+                  type="button"
+                  onClick={() => void copyMessage()}
+                  disabled={isStreaming}
+                  aria-label="Copy message"
+                  title={copyError ? 'Clipboard unavailable' : copied ? 'Copied' : 'Copy message'}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copyError ? 'Unavailable' : copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditDraft(message.text);
+                    setIsEditing(true);
+                  }}
+                  disabled={isStreaming}
+                  aria-label="Edit message"
+                  title="Edit and rerun"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </button>
               </div>
             )}
           </div>
@@ -227,7 +352,7 @@ export function ChatMessage({
 
   return (
     <div className="flex justify-start px-4 py-2">
-      <div className="flex max-w-full sm:max-w-[88%] items-start gap-3 min-w-0 flex-1">
+      <div className="group flex max-w-full sm:max-w-[88%] items-start gap-3 min-w-0 flex-1">
         {message.isError ? (
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full mt-0.5 bg-red-500/20 text-red-400 border border-red-500/30">
             <AlertCircle className="h-4 w-4" />
@@ -419,6 +544,55 @@ export function ChatMessage({
 
           {isStreaming && answerText.trim() && (
             <span className="inline-block ml-1 h-4 w-1.5 align-middle bg-blue-400 animate-pulse rounded-xs" />
+          )}
+          {!isStreaming && !message.isError && message.text && (
+            <div className="mt-2 flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+              <button
+                type="button"
+                onClick={() => void copyMessage()}
+                aria-label="Copy response"
+                title={copyError ? 'Clipboard unavailable' : copied ? 'Copied' : 'Copy response'}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                {copied ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copyError ? 'Unavailable' : copied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onRegenerate(index)}
+                aria-label="Regenerate response"
+                title="Regenerate response"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Regenerate</span>
+              </button>
+            </div>
+          )}
+          {message.sources && message.sources.length > 0 && (
+            <section aria-label="Sources" className="mt-3 space-y-1.5">
+              <h3 className="text-[11px] font-medium text-zinc-500">Sources</h3>
+              <div className="flex flex-wrap gap-1.5">
+                {message.sources.map((source) => (
+                  <a
+                    key={source.uri}
+                    href={source.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={source.title}
+                    aria-label={`Open source: ${source.title}`}
+                    className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] text-zinc-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-zinc-400 dark:hover:border-blue-500/40 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
+                  >
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{source.title}</span>
+                  </a>
+                ))}
+              </div>
+            </section>
           )}
         </div>
       </div>

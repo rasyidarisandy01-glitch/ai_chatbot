@@ -15,6 +15,7 @@ import {
   VOICE_CALL_SYSTEM_INSTRUCTION,
 } from '@/lib/corePrompt';
 import type { ModelParameters } from '@/types/chat';
+import { buildLiveWebSearchContext } from '@/lib/webSearch';
 
 interface IncomingAttachment {
   name: string;
@@ -39,16 +40,33 @@ interface ChatRequestBody {
   memoryEnabled?: boolean;
   voiceCall?: boolean;
   reasoningEnabled?: boolean;
+  searchResults?: unknown;
+  searchDate?: string;
   parameters?: Partial<ModelParameters>;
 }
 
-function isUnsupportedThinkingConfigError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+function isInvalidArgumentError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return /400[\s\S]*INVALID_ARGUMENT|INVALID_ARGUMENT[\s\S]*400/i.test(
+      String(error)
+    );
+  }
+
+  const candidate = error as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+  };
+  const code = String(candidate.code ?? '').toUpperCase();
+  const status = Number(candidate.status ?? candidate.statusCode);
+  const message =
+    typeof candidate.message === 'string' ? candidate.message : String(error);
+
   return (
-    /thinking/i.test(message) &&
-    /(unsupported|does not support|doesn't support|not supported|invalid|unknown|unrecognized)/i.test(
-      message
-    )
+    (status === 400 && code.includes('INVALID_ARGUMENT')) ||
+    (status === 400 && /INVALID_ARGUMENT/i.test(message)) ||
+    /400[\s\S]*INVALID_ARGUMENT|INVALID_ARGUMENT[\s\S]*400/i.test(message)
   );
 }
 
@@ -65,7 +83,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
   }
 
-  const { messages, attachments: topLevelAttachments, model, customInstruction, memories, memoryEnabled, voiceCall, reasoningEnabled = false, parameters } =
+  const {
+    messages,
+    attachments: topLevelAttachments,
+    model,
+    customInstruction,
+    memories,
+    memoryEnabled,
+    voiceCall,
+    reasoningEnabled = false,
+    searchResults,
+    searchDate,
+    parameters,
+  } =
     body;
 
   if (!model || typeof model !== 'string' || !model.trim()) {
@@ -150,31 +180,52 @@ export async function POST(req: NextRequest) {
       memoryEnabled,
       voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
     );
-    const config = {
-      abortSignal: req.signal,
-      systemInstruction: systemPrompt,
-      temperature: modelParameters.temperature,
-      topP: modelParameters.topP,
-      maxOutputTokens: modelParameters.maxTokens,
+    const liveSearchContext = buildLiveWebSearchContext(
+      searchResults,
+      searchDate
+    );
+    const samplingConfig = {
+      ...(Number.isFinite(modelParameters.temperature)
+        ? { temperature: modelParameters.temperature }
+        : {}),
+      ...(Number.isFinite(modelParameters.topP)
+        ? { topP: modelParameters.topP }
+        : {}),
+      ...(Number.isFinite(modelParameters.maxTokens)
+        ? { maxOutputTokens: modelParameters.maxTokens }
+        : {}),
     };
-    let responseStream;
+    const baseConfig = {
+      abortSignal: req.signal,
+      systemInstruction: [systemPrompt, liveSearchContext]
+        .filter(Boolean)
+        .join('\n\n'),
+      ...samplingConfig,
+    };
+    let responseStream: Awaited<
+      ReturnType<typeof ai.models.generateContentStream>
+    >;
     try {
       responseStream = await ai.models.generateContentStream({
         model: model.trim(),
         contents,
         config: {
-          ...config,
-          thinkingConfig: {
-            thinkingBudget: reasoningEnabled ? -1 : 0,
-          },
+          ...baseConfig,
+          ...(reasoningEnabled
+            ? {
+                thinkingConfig: {
+                  thinkingBudget: -1,
+                },
+              }
+            : {}),
         },
       });
     } catch (error) {
-      if (!isUnsupportedThinkingConfigError(error)) throw error;
+      if (!isInvalidArgumentError(error)) throw error;
       responseStream = await ai.models.generateContentStream({
         model: model.trim(),
         contents,
-        config,
+        config: baseConfig,
       });
     }
 

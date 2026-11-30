@@ -6,17 +6,22 @@ import { KeyRound, X, Eye, EyeOff, Trash2 } from 'lucide-react';
 interface ApiKeyModalProps {
   isOpen: boolean;
   currentApiKey: string;
+  currentTavilyApiKey: string;
   onClose: () => void;
   onSave: (apiKey: string) => void;
+  onSaveTavilyKey: (apiKey: string) => void;
 }
 
 export function ApiKeyModal({
   isOpen,
   currentApiKey,
+  currentTavilyApiKey,
   onClose,
   onSave,
+  onSaveTavilyKey,
 }: ApiKeyModalProps) {
   const [draft, setDraft] = useState(currentApiKey);
+  const [tavilyDraft, setTavilyDraft] = useState(currentTavilyApiKey);
   const [showKey, setShowKey] = useState(false);
 
   useEffect(() => {
@@ -51,7 +56,7 @@ export function ApiKeyModal({
               id="api-key-modal-title"
               className="text-base font-semibold text-zinc-100"
             >
-              Gemini API Key
+              API Keys
             </h2>
           </div>
           <button
@@ -66,10 +71,12 @@ export function ApiKeyModal({
 
         <div className="p-5 space-y-4">
           <p className="text-xs leading-relaxed text-zinc-400">
-            Optionally provide your own Google Gemini API key. It is stored
+            Provide your own Google Gemini API key. It is stored
             locally in your browser&apos;s <code className="text-zinc-300">localStorage</code>{' '}
             and sent via request headers. Leave empty to use the server&apos;s{' '}
-            <code className="text-zinc-300">.env.local</code> key.
+            <code className="text-zinc-300">.env.local</code> key. The Tavily
+            search key is also stored locally or can be set as{' '}
+            <code className="text-zinc-300">TAVILY_API_KEY</code> on the server.
           </p>
 
           <div>
@@ -105,6 +112,37 @@ export function ApiKeyModal({
               </button>
             </div>
           </div>
+
+          <div>
+            <label
+              htmlFor="tavily-api-key-input"
+              className="block text-xs font-medium text-zinc-300 mb-2"
+            >
+              Tavily Search API Key
+            </label>
+            <input
+              id="tavily-api-key-input"
+              type="password"
+              value={tavilyDraft}
+              onChange={(e) => setTavilyDraft(e.target.value)}
+              placeholder="tvly-..."
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-xl border border-zinc-700/80 bg-zinc-950 px-3.5 py-2.5 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            />
+            <p className="mt-2 text-xs text-zinc-400">
+              Required to enable Web Search (get a free key at{' '}
+              <a
+                href="https://tavily.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-400 underline underline-offset-2 hover:text-blue-300"
+              >
+                tavily.com
+              </a>
+              ).
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2.5 border-t border-zinc-800 bg-zinc-950/50 px-5 py-3.5">
@@ -135,11 +173,12 @@ export function ApiKeyModal({
               type="button"
               onClick={() => {
                 onSave(draft.trim());
+                onSaveTavilyKey(tavilyDraft.trim());
                 onClose();
               }}
               className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors cursor-pointer"
             >
-              Save Key
+              Save Keys
             </button>
           </div>
         </div>

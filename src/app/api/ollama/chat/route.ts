@@ -14,6 +14,7 @@ import {
   buildFinalSystemPrompt,
   VOICE_CALL_SYSTEM_INSTRUCTION,
 } from '@/lib/corePrompt';
+import { buildLiveWebSearchContext } from '@/lib/webSearch';
 import type { ModelParameters } from '@/types/chat';
 
 interface IncomingAttachment {
@@ -39,6 +40,8 @@ interface OllamaChatRequestBody {
   memoryEnabled?: boolean;
   voiceCall?: boolean;
   reasoningEnabled?: boolean;
+  searchResults?: unknown;
+  searchDate?: string;
   parameters?: Partial<ModelParameters>;
 }
 
@@ -94,6 +97,8 @@ export async function POST(req: NextRequest) {
     memoryEnabled,
     voiceCall,
     reasoningEnabled = false,
+    searchResults,
+    searchDate,
     parameters,
   } = body;
 
@@ -118,15 +123,24 @@ export async function POST(req: NextRequest) {
   );
 
   const ollamaMessages: OllamaMessage[] = [];
+  const liveSearchContext = buildLiveWebSearchContext(
+    searchResults,
+    searchDate
+  );
 
   ollamaMessages.push({
     role: 'system',
-    content: buildFinalSystemPrompt(
-      customInstruction,
-      memories,
-      memoryEnabled,
-      voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
-    ),
+    content: [
+      buildFinalSystemPrompt(
+        customInstruction,
+        memories,
+        memoryEnabled,
+        voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
+      ),
+      liveSearchContext,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   });
 
   for (let idx = 0; idx < windowedMessages.length; idx++) {

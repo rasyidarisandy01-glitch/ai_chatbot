@@ -18,6 +18,7 @@ import {
   Moon,
   Sun,
   Brain,
+  Globe,
 } from 'lucide-react';
 import type { ModelId, ModelOption, ProviderMode } from '@/types/chat';
 
@@ -29,11 +30,15 @@ interface HeaderProps {
   modelsError: string | null;
   selectedModel: ModelId;
   onSelectModel: (model: ModelId) => void;
+  temperature: number;
   reasoningEnabled: boolean;
   onToggleReasoning: () => void;
+  webSearchEnabled: boolean;
+  tavilyConfigured: boolean;
+  onToggleWebSearch: () => void;
   customInstruction: string;
+  customInstructionLocked: boolean;
   onOpenCustomInstruction: () => void;
-  hasCustomParameters: boolean;
   onOpenModelParameters: () => void;
   hasCustomApiKey: boolean;
   onOpenApiKeyModal: () => void;
@@ -62,11 +67,15 @@ export function Header({
   modelsError,
   selectedModel,
   onSelectModel,
+  temperature,
   reasoningEnabled,
   onToggleReasoning,
+  webSearchEnabled,
+  tavilyConfigured,
+  onToggleWebSearch,
   customInstruction,
+  customInstructionLocked,
   onOpenCustomInstruction,
-  hasCustomParameters,
   onOpenModelParameters,
   hasCustomApiKey,
   onOpenApiKeyModal,
@@ -79,13 +88,26 @@ export function Header({
   disabled = false,
 }: HeaderProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const currentModel = models.find((m) => m.id === selectedModel) ?? models[0];
   const hasCustomInstruction = customInstruction.trim() !== '';
+  const ollamaConnected =
+    provider === 'ollama' &&
+    !isLoadingModels &&
+    !modelsError &&
+    models.length > 0;
+  const geminiReady =
+    hasCustomApiKey || (!isLoadingModels && !modelsError && models.length > 0);
+  const connectionNeedsAttention =
+    provider === 'gemini' ? !geminiReady : !ollamaConnected;
+  const controlsActive =
+    hasCustomInstruction || memoryCount > 0 || connectionNeedsAttention;
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -95,10 +117,27 @@ export function Header({
       ) {
         setDropdownOpen(false);
       }
+      if (
+        controlsRef.current &&
+        !controlsRef.current.contains(event.target as Node)
+      ) {
+        setControlsOpen(false);
+      }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  useEffect(() => {
+    if (!controlsOpen) return;
+    function handleEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setControlsOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [controlsOpen]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -160,19 +199,13 @@ export function Header({
           : 'No models available'
         : 'Select model';
 
-  const ollamaConnected =
-    provider === 'ollama' &&
-    !isLoadingModels &&
-    !modelsError &&
-    models.length > 0;
-
   return (
-    <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/85 px-3 sm:px-5 backdrop-blur-md">
-      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+    <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/85 px-2.5 sm:px-5 backdrop-blur-md">
+      <div className="flex min-w-0 items-center gap-1 sm:gap-2.5">
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="rounded-lg p-2 text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer shrink-0"
+          className="shrink-0 rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:p-2"
           aria-label="Toggle sidebar"
           title="Toggle sidebar (Ctrl+B)"
         >
@@ -181,7 +214,7 @@ export function Header({
 
         {/* Segmented Mode Toggle: Cloud (Gemini) | Local (Ollama) */}
         <div
-          className="flex items-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-0.5 shrink-0"
+          className="flex shrink-0 items-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-0.5"
           role="group"
           aria-label="AI Provider Mode"
         >
@@ -189,7 +222,7 @@ export function Header({
             type="button"
             disabled={disabled}
             onClick={() => onChangeProvider('gemini')}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer disabled:opacity-50 ${
+            className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:text-xs ${
               provider === 'gemini'
                 ? 'bg-blue-600/20 text-blue-300 border border-blue-500/40 shadow-xs'
                 : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
@@ -197,14 +230,13 @@ export function Header({
             title="Cloud (Gemini) — Alt+M to switch"
           >
             <Cloud className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Cloud (Gemini)</span>
-            <span className="lg:hidden">Cloud</span>
+            <span className="hidden md:inline">Cloud</span>
           </button>
           <button
             type="button"
             disabled={disabled}
             onClick={() => onChangeProvider('ollama')}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-colors cursor-pointer disabled:opacity-50 ${
+            className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:text-xs ${
               provider === 'ollama'
                 ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 shadow-xs'
                 : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
@@ -212,14 +244,13 @@ export function Header({
             title="Local (Ollama) — Alt+M to switch"
           >
             <HardDrive className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Local (Ollama)</span>
-            <span className="lg:hidden">Local</span>
+            <span className="hidden md:inline">Local</span>
           </button>
         </div>
 
         {/* Dynamic Model Selector Dropdown */}
         <div
-          className="relative min-w-0"
+          className="relative w-auto min-w-0 max-w-[220px] sm:max-w-[260px]"
           ref={dropdownRef}
           onKeyDown={handleDropdownKeyDown}
         >
@@ -234,7 +265,7 @@ export function Header({
                 openDropdown();
               }
             }}
-            className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-100 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 transition-colors cursor-pointer max-w-full"
+            className="flex w-full min-w-0 items-center justify-between gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2 py-1.5 text-sm font-medium text-zinc-100 transition-colors hover:border-zinc-700 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 sm:gap-2 sm:px-3"
             aria-haspopup="listbox"
             aria-expanded={dropdownOpen}
           >
@@ -249,7 +280,7 @@ export function Header({
                 }`}
               />
             )}
-            <span className="truncate max-w-[110px] sm:max-w-[200px]">
+            <span className="min-w-0 flex-1 truncate">
               {buttonLabel}
             </span>
             <ChevronDown
@@ -377,7 +408,7 @@ export function Header({
           aria-keyshortcuts="Alt+G"
           aria-label={`Reasoning ${reasoningEnabled ? 'ON' : 'OFF'}`}
           title={`Reasoning ${reasoningEnabled ? 'ON' : 'OFF'} — toggle with Alt+G`}
-          className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`flex shrink-0 items-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:text-xs ${
             reasoningEnabled
               ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
               : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-200'
@@ -387,115 +418,35 @@ export function Header({
           <span className="hidden sm:inline">Reasoning</span>
           <span>{reasoningEnabled ? 'ON' : 'OFF'}</span>
         </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onToggleWebSearch}
+          aria-pressed={webSearchEnabled}
+          aria-keyshortcuts="Alt+W"
+          aria-label={`Web Search ${webSearchEnabled ? 'ON' : 'OFF'}`}
+          title={
+            tavilyConfigured
+              ? 'Web Search (Powered by Tavily) — Alt+W'
+              : 'Web Search requires a Tavily API Key — click to configure'
+          }
+          className={`flex shrink-0 items-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+            webSearchEnabled
+              ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
+              : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-200'
+          }`}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Web Search</span>
+          <span>{webSearchEnabled ? 'ON' : 'OFF'}</span>
+        </button>
       </div>
 
-      {/* Right Controls: Provider Settings, Parameters, Custom Instruction, Shortcuts */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {provider === 'gemini' ? (
-          <button
-            type="button"
-            onClick={onOpenApiKeyModal}
-            className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
-            title="Configure Gemini API Key"
-          >
-            <KeyRound className="h-4 w-4 text-zinc-400" />
-            <span className="hidden xl:inline">API Key</span>
-            {hasCustomApiKey && (
-              <span
-                className="h-2 w-2 rounded-full bg-emerald-400"
-                title="Using custom browser API key"
-              />
-            )}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onOpenOllamaSettings}
-            className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-colors cursor-pointer"
-            title={
-              ollamaConnected
-                ? 'Ollama connected — click to configure URL'
-                : 'Ollama offline — click to configure URL'
-            }
-          >
-            <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
-                isLoadingModels
-                  ? 'bg-zinc-400 animate-pulse'
-                  : ollamaConnected
-                    ? 'bg-emerald-400'
-                    : 'bg-amber-400'
-              }`}
-            />
-            <Settings2 className="h-4 w-4 text-zinc-400" />
-            <span className="hidden xl:inline">Ollama URL</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenModelParameters}
-          className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
-          title="Model parameters (Alt+P)"
-          aria-keyshortcuts="Alt+P"
-        >
-          <SlidersHorizontal className="h-4 w-4 text-zinc-400" />
-          <span className="hidden xl:inline">Parameters</span>
-          {hasCustomParameters && (
-            <span
-              className="h-2 w-2 rounded-full bg-blue-400"
-              title="Custom model parameters active"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenCustomInstruction}
-          className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/90 px-2.5 sm:px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
-          title="Configure Custom Instruction (Alt+I)"
-          aria-label="Custom Instruction"
-          aria-keyshortcuts="Alt+I"
-        >
-          <Sparkles className="h-4 w-4 text-zinc-400" />
-          <span className="hidden xl:inline">Custom Instruction</span>
-          <span className="xl:hidden">Custom</span>
-          {hasCustomInstruction && (
-            <span
-              className="h-2 w-2 rounded-full bg-blue-400"
-              title="Custom instruction active"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenShortcutsModal}
-          className="flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
-          title="Shortcuts: Ctrl+/"
-          aria-label="Keyboard shortcuts"
-        >
-          <Keyboard className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onOpenMemoryModal}
-          className="relative flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-2 text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-          title={`Persistent memory${memoryCount ? ` (${memoryCount})` : ''} — Alt+Y`}
-          aria-label={`Persistent memory, ${memoryCount} saved ${memoryCount === 1 ? 'memory' : 'memories'}`}
-          aria-keyshortcuts="Alt+Y"
-        >
-          <Brain className="h-4 w-4" />
-          {memoryCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-zinc-950 bg-blue-600 px-1 text-[9px] font-semibold leading-none text-white">
-              {memoryCount > 99 ? '99+' : memoryCount}
-            </span>
-          )}
-        </button>
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         <button
           type="button"
           onClick={onToggleTheme}
-          className="flex items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 hover:border-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer"
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           title="Toggle theme (Alt+T)"
           aria-label="Toggle dark or light theme"
           aria-keyshortcuts="Alt+T"
@@ -503,6 +454,179 @@ export function Header({
           <Sun className="hidden h-4 w-4 dark:block" />
           <Moon className="h-4 w-4 dark:hidden" />
         </button>
+
+        <div className="relative" ref={controlsRef}>
+          <button
+            type="button"
+            onClick={() => setControlsOpen((open) => !open)}
+            aria-expanded={controlsOpen}
+            aria-haspopup="menu"
+            aria-label="Chat and system controls"
+            title="Chat and system controls"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/90 text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <Settings2 className="h-4 w-4" />
+            {controlsActive && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-blue-400 ring-2 ring-zinc-900" />
+            )}
+          </button>
+
+          {controlsOpen && (
+            <div
+              role="menu"
+              aria-label="Chat and system controls"
+              className="absolute right-0 top-11 z-30 w-[min(22rem,calc(100vw-1rem))] overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl shadow-black/40"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenCustomInstruction();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                aria-keyshortcuts="Alt+I"
+              >
+                <Sparkles className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 text-sm text-zinc-200">
+                  Custom Instruction
+                </span>
+                {hasCustomInstruction && (
+                  <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[10px] font-medium text-blue-300">
+                    {customInstructionLocked ? 'Locked' : 'Active'}
+                  </span>
+                )}
+                <kbd className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                  Alt + I
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenModelParameters();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                aria-keyshortcuts="Alt+P"
+              >
+                <SlidersHorizontal className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 text-sm text-zinc-200">
+                  Model Parameters
+                </span>
+                <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400">
+                  Temp {temperature.toFixed(1)}
+                </span>
+                <kbd className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                  Alt + P
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenMemoryModal();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                aria-keyshortcuts="Alt+Y"
+              >
+                <Brain className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 text-sm text-zinc-200">
+                  Persistent Memory
+                </span>
+                <span className="min-w-5 rounded-full bg-blue-600 px-1.5 py-0.5 text-center text-[10px] font-semibold text-white">
+                  {memoryCount > 99 ? '99+' : memoryCount}
+                </span>
+                <kbd className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                  Alt Y
+                </kbd>
+              </button>
+
+              <div className="my-1.5 border-t border-zinc-800" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenApiKeyModal();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <KeyRound className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">
+                  API Keys (Gemini &amp; Tavily)
+                </span>
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    geminiReady && tavilyConfigured
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
+                  }`}
+                  aria-label={
+                    geminiReady && tavilyConfigured
+                      ? 'Gemini and Tavily keys configured'
+                      : 'Gemini or Tavily key needs configuration'
+                  }
+                />
+              </button>
+
+              {provider === 'ollama' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setControlsOpen(false);
+                    onOpenOllamaSettings();
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <Settings2 className="h-4 w-4 shrink-0 text-zinc-400" />
+                  <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">
+                    Ollama Server URL
+                  </span>
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      isLoadingModels
+                        ? 'animate-pulse bg-zinc-400'
+                        : ollamaConnected
+                          ? 'bg-emerald-400'
+                          : 'bg-red-400'
+                    }`}
+                    aria-label={
+                      isLoadingModels
+                        ? 'Checking connection'
+                        : ollamaConnected
+                          ? 'Ollama connected'
+                          : 'Ollama disconnected'
+                    }
+                  />
+                </button>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenShortcutsModal();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <Keyboard className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 text-sm text-zinc-200">
+                  Keyboard Shortcuts
+                </span>
+                <kbd className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                  Ctrl + /
+                </kbd>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

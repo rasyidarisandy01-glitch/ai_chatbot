@@ -30,8 +30,18 @@ export interface ChatMessage {
   role: 'user' | 'model';
   text: string;
   attachments?: ChatAttachment[];
+  sources?: GroundingSource[];
   createdAt: number;
   isError?: boolean;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface WebSearchResult extends GroundingSource {
+  snippet: string;
 }
 
 /** Generation settings shared by Cloud (Gemini) and Local (Ollama). */
@@ -59,6 +69,7 @@ export interface ChatSession {
   isCustomInstructionLocked: boolean;
   modelParameters: ModelParameters;
   reasoningEnabled: boolean;
+  webSearchEnabled: boolean;
   updatedAt: number;
 }
 
