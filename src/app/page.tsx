@@ -1794,6 +1794,12 @@ export default function HomePage() {
                   key={msg.id}
                   message={msg}
                   index={index}
+                  userPrompt={
+                    activeSession.messages
+                      .slice(0, index)
+                      .reverse()
+                      .find((previous) => previous.role === 'user')?.text ?? ''
+                  }
                   isStreaming={isStreaming && msg.id === streamingMessageId}
                   reasoningEnabled={activeSession.reasoningEnabled}
                   onEditRerun={handleEditAndRerun}
@@ -1810,7 +1816,7 @@ export default function HomePage() {
                 className="mb-5"
               />
               <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-100 text-center">
-                How can I help you today?
+                Chat with Nyx
               </h1>
               <p className="mt-2 max-w-md text-center text-sm text-zinc-400">
                 {activeProvider === 'ollama'

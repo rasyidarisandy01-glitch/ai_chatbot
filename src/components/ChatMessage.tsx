@@ -26,11 +26,13 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
+import { inferGeneratedDocumentFilenames } from '@/lib/generatedFiles';
 import type { ChatMessage as ChatMessageType } from '@/types/chat';
 
 interface ChatMessageProps {
   message: ChatMessageType;
   index: number;
+  userPrompt?: string;
   isStreaming?: boolean;
   reasoningEnabled?: boolean;
   onEditRerun: (index: number, text: string) => void;
@@ -134,24 +136,45 @@ function fallbackFilename(language: string): string {
   return filenames[languageName] ?? 'snippet.txt';
 }
 
-function extractGeneratedFiles(text: string): GeneratedFile[] {
+function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[] {
   const candidates: GeneratedFile[] = [];
   const blocks = /```([^\s`]+)[^\n]*\n([\s\S]*?)```/g;
   let match: RegExpExecArray | null;
   while ((match = blocks.exec(text)) !== null) {
     const [language, ...filenameParts] = match[1].split(':');
     const normalizedLanguage = language.toLowerCase();
-    const specifiedFilename = filenameParts.join(':');
-    const filename = safeGeneratedFilename(
-      specifiedFilename || fallbackFilename(normalizedLanguage)
-    );
-    if (!filename) continue;
-    candidates.push({
-      language: normalizedLanguage,
-      filename,
-      content: match[2].replace(/\n$/, ''),
-      named: Boolean(specifiedFilename),
-    });
+    const specifiedFilename =
+      filenameParts.join(':') || findPrecedingFilename(text, match.index);
+    const content = match[2].replace(/\n$/, '');
+    const safeFilename = specifiedFilename
+      ? safeGeneratedFilename(specifiedFilename)
+      : null;
+    const inferredFilenames =
+      normalizedLanguage === 'json'
+        ? inferGeneratedDocumentFilenames(
+            safeFilename,
+            content,
+            userPrompt
+          )
+        : safeFilename
+          ? [safeFilename]
+          : [];
+    const filenames =
+      inferredFilenames.length > 0
+        ? inferredFilenames
+        : normalizedLanguage === 'html'
+          ? [fallbackFilename(normalizedLanguage)]
+          : [];
+    for (const filename of filenames) {
+      const safeFilename = safeGeneratedFilename(filename);
+      if (!safeFilename) continue;
+      candidates.push({
+        language: normalizedLanguage,
+        filename: safeFilename,
+        content,
+        named: Boolean(specifiedFilename || normalizedLanguage === 'json'),
+      });
+    }
   }
   const hasHtml = candidates.some(
     (file) =>
@@ -170,8 +193,30 @@ function extractGeneratedFiles(text: string): GeneratedFile[] {
   return [...files.values()];
 }
 
-function downloadGeneratedFile(file: GeneratedFile) {
-  const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+function findPrecedingFilename(text: string, blockIndex: number): string | null {
+  const precedingLines = text
+    .slice(0, blockIndex)
+    .split('\n')
+    .slice(-2)
+    .join('\n');
+  const matches = [
+    ...precedingLines.matchAll(
+      /[A-Za-z0-9_./-]+\.(?:pptx|xlsx|pdf|docx|json)\b/gi
+    ),
+  ];
+  return matches.at(-1)?.[0] ?? null;
+}
+
+async function buildGeneratedBlob(file: GeneratedFile): Promise<Blob> {
+  if (/\.(?:xlsx|pptx|pdf|docx)$/i.test(file.filename)) {
+    const { generateDocumentBlob } = await import('@/lib/documentGenerator');
+    return generateDocumentBlob(file.filename, file.content);
+  }
+  return new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+}
+
+async function downloadGeneratedFile(file: GeneratedFile) {
+  const blob = await buildGeneratedBlob(file);
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -220,6 +265,7 @@ function CodeBlock({
   value: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   async function handleCopy() {
     try {
@@ -231,12 +277,20 @@ function CodeBlock({
     }
   }
 
-  function handleDownload() {
-    downloadGeneratedFile({
-      language,
-      filename: safeGeneratedFilename(filename || '') || fallbackFilename(language),
-      content: value,
-    });
+  async function handleDownload() {
+    setDownloadError(null);
+    try {
+      await downloadGeneratedFile({
+        language,
+        filename:
+          safeGeneratedFilename(filename || '') || fallbackFilename(language),
+        content: value,
+      });
+    } catch (error) {
+      setDownloadError(
+        error instanceof Error ? error.message : 'Could not generate this file.'
+      );
+    }
   }
 
   return (
@@ -248,7 +302,7 @@ function CodeBlock({
         <div className="ml-2 flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={handleDownload}
+            onClick={() => void handleDownload()}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] transition-colors hover:bg-[#27272a] hover:text-[#fafafa] cursor-pointer"
             aria-label={`Download ${filename || fallbackFilename(language)}`}
           >
@@ -275,6 +329,14 @@ function CodeBlock({
           </button>
         </div>
       </div>
+      {downloadError && (
+        <p
+          role="alert"
+          className="border-b border-red-500/20 bg-red-950/40 px-3.5 py-2 text-xs text-red-300"
+        >
+          Could not generate {filename || fallbackFilename(language)}: {downloadError}
+        </p>
+      )}
       <SyntaxHighlighter
         language={language || 'text'}
         style={oneDark}
@@ -299,6 +361,7 @@ function CodeBlock({
 export function ChatMessage({
   message,
   index,
+  userPrompt = '',
   isStreaming = false,
   reasoningEnabled = false,
   onEditRerun,
@@ -312,13 +375,15 @@ export function ChatMessage({
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [zipError, setZipError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const isUser = message.role === 'user';
   const parsedContent = splitThinkingContent(message.text, isStreaming);
   const answerText = parsedContent.answer;
   const generatedFiles =
-    !isUser && !isStreaming ? extractGeneratedFiles(answerText) : [];
+    !isUser && !isStreaming
+      ? extractGeneratedFiles(answerText, userPrompt)
+      : [];
   const htmlFile = generatedFiles.find(
     (file) =>
       file.language === 'html' ||
@@ -357,11 +422,13 @@ export function ChatMessage({
   }
 
   async function downloadZip() {
-    setZipError(null);
+    setExportError(null);
     try {
       const { default: JSZip } = await import('jszip');
       const zip = new JSZip();
-      generatedFiles.forEach((file) => zip.file(file.filename, file.content));
+      for (const file of generatedFiles) {
+        zip.file(file.filename, await buildGeneratedBlob(file));
+      }
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -373,7 +440,24 @@ export function ChatMessage({
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       console.error('Unable to create generated-files ZIP:', error);
-      setZipError('Could not create ZIP. Please try again.');
+      setExportError(
+        error instanceof Error
+          ? error.message
+          : 'Could not create ZIP. Please try again.'
+      );
+    }
+  }
+
+  async function downloadFileFromCard(file: GeneratedFile) {
+    setExportError(null);
+    try {
+      await downloadGeneratedFile(file);
+    } catch (error) {
+      setExportError(
+        error instanceof Error
+          ? `Could not generate ${file.filename}: ${error.message}`
+          : `Could not generate ${file.filename}.`
+      );
     }
   }
 
@@ -595,10 +679,14 @@ export function ChatMessage({
                     const [language = 'text', ...filenameParts] = (
                       match?.[1] ?? ''
                     ).split(':');
-                    const filename = safeGeneratedFilename(
+                    const explicitFilename = safeGeneratedFilename(
                       filenameParts.join(':')
                     );
                     const rawCode = String(children).replace(/\n$/, '');
+                    const inferredFile = generatedFiles.find(
+                      (file) => file.content === rawCode
+                    );
+                    const filename = explicitFilename ?? inferredFile?.filename;
                     const isBlock = Boolean(match) || rawCode.includes('\n');
 
                     if (isBlock) {
@@ -820,7 +908,7 @@ export function ChatMessage({
                   <button
                     key={file.filename}
                     type="button"
-                    onClick={() => downloadGeneratedFile(file)}
+                    onClick={() => void downloadFileFromCard(file)}
                     title={`Download ${file.filename}`}
                     className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] text-zinc-600 transition-colors hover:border-blue-300 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-950/60 dark:text-zinc-400 dark:hover:border-blue-500/50 dark:hover:text-blue-300"
                   >
@@ -829,9 +917,9 @@ export function ChatMessage({
                   </button>
                 ))}
               </div>
-              {zipError && (
+              {exportError && (
                 <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
-                  {zipError}
+                  {exportError}
                 </p>
               )}
               {previewOpen && htmlFile && (
