@@ -18,6 +18,7 @@ For EACH requested PDF, Word, Excel, or PowerPoint export, output valid JSON in 
 - Word and PDF: {"title":"Document Title","subtitle":"Optional Subtitle","sections":[{"heading":"Section Heading","paragraphs":["Paragraph text..."],"bullets":["Bullet 1"],"table":{"headers":["Col 1"],"rows":[["Cell 1"]]}}]}.
 NEVER use a .json filename extension for these exports. Use .pptx for presentations, .xlsx for spreadsheets, .pdf for PDF files, and .docx for Word documents; the code block language remains json (for example \`\`\`json:deck.pptx).
 If the user requests two or more formats, you MUST create one separate, complete fenced code block for EACH requested format, each with its correct extension and complete content. Never omit a format or ask the user to reuse another block.
+Whenever the user asks to create or draw an image, icon, logo, diagram, chart, or illustration in SVG or PNG format, fulfill the request with clean, self-contained SVG markup inside a fenced code block tagged \`\`\`svg:filename.svg or \`\`\`svg:filename.png. Include xmlns="http://www.w3.org/2000/svg" and a viewBox, use crisp inline colors and styles, and do not use external image URLs or external fonts. If both SVG and PNG are requested, or no format is specified for vector artwork, output one \`\`\`svg:filename.svg block; the client will provide the requested downloads. Never refuse this vector or diagram work by saying image generation is unavailable.
 Keep the JSON valid and do not wrap it in prose inside the code block.`;
 
 export const VOICE_CALL_SYSTEM_INSTRUCTION =

@@ -26,7 +26,10 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
-import { inferGeneratedDocumentFilenames } from '@/lib/generatedFiles';
+import {
+  inferGeneratedDocumentFilenames,
+  tryParseGeneratedJson,
+} from '@/lib/generatedFiles';
 import type { ChatMessage as ChatMessageType } from '@/types/chat';
 
 interface ChatMessageProps {
@@ -138,10 +141,10 @@ function fallbackFilename(language: string): string {
 
 function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[] {
   const candidates: GeneratedFile[] = [];
-  const blocks = /```([^\s`]+)[^\n]*\n([\s\S]*?)```/g;
+  const blocks = /```([^\s`]+)?[^\n]*\n([\s\S]*?)```/g;
   let match: RegExpExecArray | null;
   while ((match = blocks.exec(text)) !== null) {
-    const [language, ...filenameParts] = match[1].split(':');
+    const [language = '', ...filenameParts] = (match[1] ?? '').split(':');
     const normalizedLanguage = language.toLowerCase();
     const specifiedFilename =
       filenameParts.join(':') || findPrecedingFilename(text, match.index);
@@ -149,6 +152,9 @@ function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[
     const safeFilename = specifiedFilename
       ? safeGeneratedFilename(specifiedFilename)
       : null;
+    const isSvg = /^\s*(?:<\?xml[^>]*>\s*)?<svg\b/i.test(content);
+    const svgRequested = /\bsvg\b/i.test(userPrompt);
+    const pngRequested = /\bpng\b/i.test(userPrompt);
     const inferredFilenames =
       normalizedLanguage === 'json'
         ? inferGeneratedDocumentFilenames(
@@ -156,13 +162,26 @@ function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[
             content,
             userPrompt
           )
-        : safeFilename
-          ? [safeFilename]
-          : [];
+        : isSvg
+          ? (() => {
+              const base = safeFilename ?? 'image.svg';
+              const isPng = base.toLowerCase().endsWith('.png');
+              const svgName = isPng ? `${base.slice(0, -4)}.svg` : base.toLowerCase().endsWith('.svg') ? base : `${base}.svg`;
+              const pngName = `${svgName.slice(0, -4)}.png`;
+              if (svgRequested && pngRequested) return [svgName, pngName];
+              if (isPng && !svgRequested) return [base];
+              if (pngRequested && !svgRequested) return [pngName];
+              return [svgName];
+            })()
+          : safeFilename
+            ? [safeFilename]
+            : [];
     const filenames =
       inferredFilenames.length > 0
         ? inferredFilenames
-        : normalizedLanguage === 'html'
+        : isSvg
+          ? ['image.svg']
+          : normalizedLanguage === 'html'
           ? [fallbackFilename(normalizedLanguage)]
           : [];
     for (const filename of filenames) {
@@ -172,7 +191,7 @@ function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[
         language: normalizedLanguage,
         filename: safeFilename,
         content,
-        named: Boolean(specifiedFilename || normalizedLanguage === 'json'),
+        named: Boolean(specifiedFilename || normalizedLanguage === 'json' || isSvg),
       });
     }
   }
@@ -208,11 +227,30 @@ function findPrecedingFilename(text: string, blockIndex: number): string | null 
 }
 
 async function buildGeneratedBlob(file: GeneratedFile): Promise<Blob> {
-  if (/\.(?:xlsx|pptx|pdf|docx)$/i.test(file.filename)) {
+  if (/\.(?:xlsx|pptx|pdf|docx|svg|png)$/i.test(file.filename)) {
     const { generateDocumentBlob } = await import('@/lib/documentGenerator');
     return generateDocumentBlob(file.filename, file.content);
   }
   return new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+}
+
+function ImageFilePreview({ file }: { file: GeneratedFile }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    void buildGeneratedBlob(file).then((blob) => {
+      if (!active) return;
+      objectUrl = URL.createObjectURL(blob);
+      setSrc(objectUrl);
+    }).catch(() => setSrc(null));
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [file]);
+  if (!src) return <div className="mt-3 rounded-lg border border-zinc-300 p-4 text-xs text-zinc-500 dark:border-zinc-700">Image preview unavailable.</div>;
+  return <div className="mt-3 flex max-h-80 items-center justify-center overflow-auto rounded-lg border border-zinc-300 bg-[linear-gradient(45deg,#e4e4e7_25%,transparent_25%),linear-gradient(-45deg,#e4e4e7_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e4e4e7_75%),linear-gradient(-45deg,transparent_75%,#e4e4e7_75%)] bg-[size:20px_20px] bg-[position:0_0,0_10px,10px_-10px,-10px_0] p-4 dark:border-zinc-700 dark:bg-zinc-800"><img src={src} alt={`Preview of ${file.filename}`} className="max-h-72 max-w-full object-contain" /></div>;
 }
 
 async function downloadGeneratedFile(file: GeneratedFile) {
@@ -259,13 +297,16 @@ function CodeBlock({
   language,
   filename,
   value,
+  compact = false,
 }: {
   language: string;
   filename?: string;
   value: string;
+  compact?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [sourceVisible, setSourceVisible] = useState(false);
 
   async function handleCopy() {
     try {
@@ -295,11 +336,29 @@ function CodeBlock({
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-zinc-800 bg-[#09090b]">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-[#18181b] px-3.5 py-1.5 text-xs text-[#a1a1aa]">
-        <span className="truncate font-mono lowercase" title={filename || language || 'text'}>
-          {filename || language || 'text'}
-        </span>
+      <div className="flex min-h-10 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#18181b] px-3.5 py-1.5 text-xs text-[#a1a1aa]">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-mono lowercase" title={filename || language || 'text'}>
+            {filename || language || 'text'}
+          </span>
+          {compact && (
+            <span className="shrink-0 rounded-full border border-zinc-700 bg-zinc-800/70 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-zinc-400">
+              {(filename?.split('.').pop() || language || 'file').toUpperCase()}
+            </span>
+          )}
+        </div>
         <div className="ml-2 flex shrink-0 items-center gap-1">
+          {compact && (
+            <button
+              type="button"
+              onClick={() => setSourceVisible((visible) => !visible)}
+              aria-expanded={sourceVisible}
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#a1a1aa] transition-colors hover:bg-[#27272a] hover:text-[#fafafa] cursor-pointer"
+            >
+              {sourceVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              <span>{sourceVisible ? 'Hide Source' : 'View Source'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleDownload()}
@@ -309,7 +368,7 @@ function CodeBlock({
             <Download className="h-3.5 w-3.5" />
             <span>Download</span>
           </button>
-          <button
+          {!compact && <button
             type="button"
             onClick={handleCopy}
             className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] hover:bg-[#27272a] hover:text-[#fafafa] transition-colors cursor-pointer"
@@ -326,7 +385,7 @@ function CodeBlock({
                 <span>Copy</span>
               </>
             )}
-          </button>
+          </button>}
         </div>
       </div>
       {downloadError && (
@@ -337,7 +396,7 @@ function CodeBlock({
           Could not generate {filename || fallbackFilename(language)}: {downloadError}
         </p>
       )}
-      <SyntaxHighlighter
+      {(!compact || sourceVisible) && <SyntaxHighlighter
         language={language || 'text'}
         style={oneDark}
         PreTag="div"
@@ -353,7 +412,7 @@ function CodeBlock({
         }}
       >
         {value}
-      </SyntaxHighlighter>
+      </SyntaxHighlighter>}
     </div>
   );
 }
@@ -389,6 +448,7 @@ export function ChatMessage({
       file.language === 'html' ||
       file.filename.toLowerCase().endsWith('.html')
   );
+  const imageFile = generatedFiles.find((file) => /\.(?:svg|png)$/i.test(file.filename));
   const thinkingText = parsedContent.thinking;
   const showThinkingPanel =
     Boolean(thinkingText.trim()) || (reasoningEnabled && isStreaming);
@@ -688,13 +748,35 @@ export function ChatMessage({
                     );
                     const filename = explicitFilename ?? inferredFile?.filename;
                     const isBlock = Boolean(match) || rawCode.includes('\n');
+                    const parsedJson = tryParseGeneratedJson(rawCode);
+                    const schema = inferGeneratedDocumentFilenames(
+                      filename ?? null,
+                      rawCode,
+                      userPrompt
+                    );
+                    const inferredSchemaFilename =
+                      schema[0] ??
+                      inferGeneratedDocumentFilenames(null, rawCode, userPrompt)[0];
+                    const isOfficeSchema = Boolean(
+                      Array.isArray(parsedJson?.slides) ||
+                      Array.isArray(parsedJson?.sheets) ||
+                      Array.isArray(parsedJson?.sections)
+                    );
+                    const rawSvg = /^\s*(?:<\?xml[^>]*>\s*)?<svg\b/i.test(rawCode);
+                    const compactFilename = filename
+                      ?? inferredSchemaFilename
+                      ?? (rawSvg ? 'image.svg' : undefined);
+                    const compact = Boolean(
+                      compactFilename && /\.(?:svg|png|xlsx|pptx|pdf|docx)$/i.test(compactFilename)
+                    ) || rawSvg || isOfficeSchema;
 
                     if (isBlock) {
                       return (
                         <CodeBlock
                           language={language}
-                          filename={filename ?? undefined}
+                          filename={compactFilename ?? undefined}
                           value={rawCode}
+                          compact={compact}
                         />
                       );
                     }
@@ -886,7 +968,7 @@ export function ChatMessage({
                       Download ZIP
                     </button>
                   )}
-                  {htmlFile && (
+                  {(htmlFile || imageFile) && (
                     <button
                       type="button"
                       onClick={() => setPreviewOpen((open) => !open)}
@@ -930,6 +1012,7 @@ export function ChatMessage({
                   className="mt-3 h-80 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700"
                 />
               )}
+              {previewOpen && imageFile && <ImageFilePreview file={imageFile} />}
             </section>
           )}
         </div>

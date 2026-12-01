@@ -23,6 +23,8 @@ type TableData = {
   rows?: unknown[][];
 };
 const MIME_TYPES: Record<string, string> = {
+  '.svg': 'image/svg+xml;charset=utf-8',
+  '.png': 'image/png',
   '.xlsx':
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.pptx':
@@ -31,6 +33,77 @@ const MIME_TYPES: Record<string, string> = {
   '.docx':
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
+
+function sanitizeSvg(source: string): string {
+  const svg = source.trim().replace(/^<\?xml[^>]*>\s*/i, '');
+  if (!/^<svg\b/i.test(svg)) {
+    throw new Error('The image file must contain SVG markup.');
+  }
+  if (/\son\w+\s*=/i.test(svg) || /<(?:script|foreignObject)\b/i.test(svg)) {
+    throw new Error('The SVG contains unsupported active content.');
+  }
+  if (
+    /\b(?:href|src)\s*=\s*["']\s*(?:https?:|\/\/|data:)/i.test(svg) ||
+    /url\(\s*["']?\s*(?:https?:|\/\/|data:)/i.test(svg)
+  ) {
+    throw new Error('SVG images cannot use external or embedded image URLs.');
+  }
+  if (/\bxmlns\s*=/i.test(svg)) {
+    return svg.replace(/\bxmlns\s*=\s*(["'])[^"']*\1/i, 'xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+}
+
+function svgDimensions(svg: string): { width: number; height: number } {
+  const viewBox = svg.match(
+    /\bviewBox\s*=\s*["']\s*([\d.+-]+)[ ,]+([\d.+-]+)[ ,]+([\d.+-]+)[ ,]+([\d.+-]+)\s*["']/i
+  );
+  const width = viewBox
+    ? Number(viewBox[3])
+    : Number(svg.match(/\bwidth\s*=\s*["']([\d.]+)/i)?.[1]);
+  const height = viewBox
+    ? Number(viewBox[4])
+    : Number(svg.match(/\bheight\s*=\s*["']([\d.]+)/i)?.[1]);
+  if (width > 0 && height > 0) {
+    const scale = 1024 / Math.max(width, height);
+    return { width: Math.round(width * scale), height: Math.round(height * scale) };
+  }
+  return { width: 1024, height: 1024 };
+}
+
+async function generateSvg(source: string): Promise<Blob> {
+  const svg = sanitizeSvg(source);
+  return new Blob([svg], { type: MIME_TYPES['.svg'] });
+}
+
+async function generatePng(source: string): Promise<Blob> {
+  const svg = sanitizeSvg(source);
+  const dimensions = svgDimensions(svg);
+  const svgUrl = URL.createObjectURL(new Blob([svg], { type: MIME_TYPES['.svg'] }));
+  try {
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = svgUrl;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = dimensions.width;
+    canvas.height = dimensions.height;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create an image canvas.');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (blob) =>
+          blob
+            ? resolve(blob)
+            : reject(new Error('Could not export PNG image.')),
+        'image/png'
+      );
+    });
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
 
 export function isBinaryDocumentFilename(filename: string): boolean {
   return Object.keys(MIME_TYPES).some((extension) =>
@@ -462,6 +535,8 @@ export async function generateDocumentBlob(
   if (!MIME_TYPES[extension]) {
     throw new Error(`Unsupported document type: ${extension}`);
   }
+  if (extension === '.svg') return generateSvg(source);
+  if (extension === '.png') return generatePng(source);
   const data = parseDocumentJson(source);
   switch (extension) {
     case '.xlsx':
