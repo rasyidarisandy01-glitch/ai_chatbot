@@ -252,6 +252,7 @@ export async function POST(req: NextRequest) {
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let buffer = '';
+        let thinkingOpen = false;
 
         const processLine = (line: string) => {
           const trimmed = line.trim();
@@ -264,12 +265,18 @@ export async function POST(req: NextRequest) {
             }
             const thinking = parsed.message?.thinking;
             if (thinking) {
-              controller.enqueue(
-                encoder.encode(`<think>${thinking}</think>`)
-              );
+              if (!thinkingOpen) {
+                controller.enqueue(encoder.encode('<think>'));
+                thinkingOpen = true;
+              }
+              controller.enqueue(encoder.encode(thinking));
             }
             const content = parsed.message?.content;
             if (content) {
+              if (thinkingOpen) {
+                controller.enqueue(encoder.encode('</think>'));
+                thinkingOpen = false;
+              }
               controller.enqueue(encoder.encode(content));
             }
           } catch {
@@ -293,6 +300,9 @@ export async function POST(req: NextRequest) {
           buffer += decoder.decode();
           if (buffer.trim()) {
             processLine(buffer);
+          }
+          if (thinkingOpen) {
+            controller.enqueue(encoder.encode('</think>'));
           }
           controller.close();
         } catch (streamError) {

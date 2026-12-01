@@ -18,6 +18,11 @@ import {
   Pencil,
   RotateCcw,
   ExternalLink,
+  Download,
+  Archive,
+  Eye,
+  EyeOff,
+  Files,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
@@ -82,16 +87,136 @@ function splitThinkingContent(text: string, isStreaming: boolean) {
 
   return {
     answer: answerText,
-    thinking: thinking.join('\n\n'),
+    thinking: thinking.join(''),
     hasUnclosedThinking,
   };
 }
 
+interface GeneratedFile {
+  language: string;
+  filename: string;
+  content: string;
+  named?: boolean;
+}
+
+function safeGeneratedFilename(filename: string): string | null {
+  const normalized = filename.trim().replace(/\\/g, '/');
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    return null;
+  }
+  const segments = normalized.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
+  return segments
+    .map((segment) => segment.replace(/[<>:"|?*\u0000-\u001f]/g, '_'))
+    .join('/');
+}
+
+function fallbackFilename(language: string): string {
+  const languageName = language.toLowerCase();
+  const filenames: Record<string, string> = {
+    html: 'index.html',
+    css: 'styles.css',
+    javascript: 'script.js',
+    js: 'script.js',
+    typescript: 'script.ts',
+    ts: 'script.ts',
+    python: 'main.py',
+    py: 'main.py',
+    json: 'data.json',
+    csv: 'data.csv',
+    markdown: 'document.md',
+    md: 'document.md',
+    text: 'snippet.txt',
+    txt: 'snippet.txt',
+  };
+  return filenames[languageName] ?? 'snippet.txt';
+}
+
+function extractGeneratedFiles(text: string): GeneratedFile[] {
+  const candidates: GeneratedFile[] = [];
+  const blocks = /```([^\s`]+)[^\n]*\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = blocks.exec(text)) !== null) {
+    const [language, ...filenameParts] = match[1].split(':');
+    const normalizedLanguage = language.toLowerCase();
+    const specifiedFilename = filenameParts.join(':');
+    const filename = safeGeneratedFilename(
+      specifiedFilename || fallbackFilename(normalizedLanguage)
+    );
+    if (!filename) continue;
+    candidates.push({
+      language: normalizedLanguage,
+      filename,
+      content: match[2].replace(/\n$/, ''),
+      named: Boolean(specifiedFilename),
+    });
+  }
+  const hasHtml = candidates.some(
+    (file) =>
+      file.language === 'html' ||
+      file.filename.toLowerCase().endsWith('.html')
+  );
+  const files = new Map<string, GeneratedFile>();
+  for (const file of candidates) {
+    const isHtml =
+      file.language === 'html' || file.filename.toLowerCase().endsWith('.html');
+    const isPreviewAsset = /^(?:css|js|javascript)$/.test(file.language);
+    if (file.named || isHtml || (hasHtml && isPreviewAsset)) {
+      files.set(file.filename, file);
+    }
+  }
+  return [...files.values()];
+}
+
+function downloadGeneratedFile(file: GeneratedFile) {
+  const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = file.filename.split('/').pop() || 'snippet.txt';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function buildPreviewDocument(htmlFile: GeneratedFile, files: GeneratedFile[]) {
+  let html = htmlFile.content;
+  const styles = files
+    .filter((file) => file.filename.toLowerCase().endsWith('.css'))
+    .map(
+      (file) =>
+        `<style>\n${file.content.replace(/<\/style/gi, '<\\/style')}\n</style>`
+    )
+    .join('\n');
+  const scripts = files
+    .filter((file) => /\.(?:js|mjs|cjs)$/i.test(file.filename))
+    .map(
+      (file) =>
+        `<script>\n${file.content.replace(/<\/script/gi, '<\\/script')}\n</script>`
+    )
+    .join('\n');
+
+  if (styles) {
+    html = html.replace(/<\/head\s*>/i, `${styles}\n</head>`);
+    if (!/<\/head\s*>/i.test(html)) html = `${styles}\n${html}`;
+  }
+  if (scripts) {
+    html = html.replace(/<\/body\s*>/i, `${scripts}\n</body>`);
+    if (!/<\/body\s*>/i.test(html)) html = `${html}\n${scripts}`;
+  }
+  return html;
+}
+
 function CodeBlock({
   language,
+  filename,
   value,
 }: {
   language: string;
+  filename?: string;
   value: string;
 }) {
   const [copied, setCopied] = useState(false);
@@ -106,28 +231,49 @@ function CodeBlock({
     }
   }
 
+  function handleDownload() {
+    downloadGeneratedFile({
+      language,
+      filename: safeGeneratedFilename(filename || '') || fallbackFilename(language),
+      content: value,
+    });
+  }
+
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-zinc-800 bg-[#09090b]">
       <div className="flex items-center justify-between border-b border-zinc-800/80 bg-[#18181b] px-3.5 py-1.5 text-xs text-[#a1a1aa]">
-        <span className="font-mono lowercase">{language || 'text'}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] hover:bg-[#27272a] hover:text-[#fafafa] transition-colors cursor-pointer"
-          aria-label="Copy code"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-[#34d399]" />
-              <span className="text-[#34d399]">Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3.5 w-3.5" />
-              <span>Copy</span>
-            </>
-          )}
-        </button>
+        <span className="truncate font-mono lowercase" title={filename || language || 'text'}>
+          {filename || language || 'text'}
+        </span>
+        <div className="ml-2 flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] transition-colors hover:bg-[#27272a] hover:text-[#fafafa] cursor-pointer"
+            aria-label={`Download ${filename || fallbackFilename(language)}`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Download</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] hover:bg-[#27272a] hover:text-[#fafafa] transition-colors cursor-pointer"
+            aria-label="Copy code"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-[#34d399]" />
+                <span className="text-[#34d399]">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
       <SyntaxHighlighter
         language={language || 'text'}
@@ -165,10 +311,19 @@ export function ChatMessage({
   const [editDraft, setEditDraft] = useState(message.text);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [zipError, setZipError] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const isUser = message.role === 'user';
   const parsedContent = splitThinkingContent(message.text, isStreaming);
   const answerText = parsedContent.answer;
+  const generatedFiles =
+    !isUser && !isStreaming ? extractGeneratedFiles(answerText) : [];
+  const htmlFile = generatedFiles.find(
+    (file) =>
+      file.language === 'html' ||
+      file.filename.toLowerCase().endsWith('.html')
+  );
   const thinkingText = parsedContent.thinking;
   const showThinkingPanel =
     Boolean(thinkingText.trim()) || (reasoningEnabled && isStreaming);
@@ -198,6 +353,27 @@ export function ChatMessage({
     } catch {
       setCopyError(true);
       window.setTimeout(() => setCopyError(false), 2500);
+    }
+  }
+
+  async function downloadZip() {
+    setZipError(null);
+    try {
+      const { default: JSZip } = await import('jszip');
+      const zip = new JSZip();
+      generatedFiles.forEach((file) => zip.file(file.filename, file.content));
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'nyx-project.zip';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      console.error('Unable to create generated-files ZIP:', error);
+      setZipError('Could not create ZIP. Please try again.');
     }
   }
 
@@ -395,8 +571,8 @@ export function ChatMessage({
               {thinkingExpanded && (
                 <div className="max-h-72 overflow-y-auto border-t border-amber-500/15 px-3.5 py-3 text-xs leading-relaxed text-zinc-400">
                   {thinkingText.trim() ? (
-                    <div className="whitespace-pre-wrap break-words">
-                      {thinkingText.trim()}
+                    <div className="whitespace-pre-wrap break-words leading-relaxed">
+                      {thinkingText}
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
@@ -415,14 +591,21 @@ export function ChatMessage({
                 remarkPlugins={[remarkGfm]}
                 components={{
                   code({ className, children, ...props }) {
-                    const match = /language-(\w+)/.exec(className || '');
+                    const match = /language-([^\s]+)/.exec(className || '');
+                    const [language = 'text', ...filenameParts] = (
+                      match?.[1] ?? ''
+                    ).split(':');
+                    const filename = safeGeneratedFilename(
+                      filenameParts.join(':')
+                    );
                     const rawCode = String(children).replace(/\n$/, '');
                     const isBlock = Boolean(match) || rawCode.includes('\n');
 
                     if (isBlock) {
                       return (
                         <CodeBlock
-                          language={match?.[1] || 'text'}
+                          language={language}
+                          filename={filename ?? undefined}
                           value={rawCode}
                         />
                       );
@@ -592,6 +775,73 @@ export function ChatMessage({
                   </a>
                 ))}
               </div>
+            </section>
+          )}
+          {generatedFiles.length > 0 && (
+            <section
+              aria-label="Generated files"
+              className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3 dark:border-zinc-800 dark:bg-zinc-900/60"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  <Files className="h-3.5 w-3.5 text-blue-500" />
+                  Generated Files
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {generatedFiles.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => void downloadZip()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-blue-500/50 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      Download ZIP
+                    </button>
+                  )}
+                  {htmlFile && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen((open) => !open)}
+                      aria-expanded={previewOpen}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-blue-500/50 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
+                    >
+                      {previewOpen ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                      {previewOpen ? 'Hide Preview' : 'Preview'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {generatedFiles.map((file) => (
+                  <button
+                    key={file.filename}
+                    type="button"
+                    onClick={() => downloadGeneratedFile(file)}
+                    title={`Download ${file.filename}`}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] text-zinc-600 transition-colors hover:border-blue-300 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-950/60 dark:text-zinc-400 dark:hover:border-blue-500/50 dark:hover:text-blue-300"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{file.filename}</span>
+                  </button>
+                ))}
+              </div>
+              {zipError && (
+                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+                  {zipError}
+                </p>
+              )}
+              {previewOpen && htmlFile && (
+                <iframe
+                  title={`Preview of ${htmlFile.filename}`}
+                  sandbox="allow-scripts"
+                  srcDoc={buildPreviewDocument(htmlFile, generatedFiles)}
+                  className="mt-3 h-80 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700"
+                />
+              )}
             </section>
           )}
         </div>
