@@ -34,6 +34,7 @@ interface IncomingMessage {
 interface OllamaChatRequestBody {
   messages?: IncomingMessage[];
   attachments?: IncomingAttachment[];
+  contextSummary?: string;
   model?: string;
   customInstruction?: string;
   memories?: unknown;
@@ -91,6 +92,7 @@ export async function POST(req: NextRequest) {
   const {
     messages,
     attachments: topLevelAttachments,
+    contextSummary,
     model,
     customInstruction,
     memories,
@@ -137,6 +139,9 @@ export async function POST(req: NextRequest) {
         memoryEnabled,
         voiceCall ? VOICE_CALL_SYSTEM_INSTRUCTION : undefined
       ),
+      typeof contextSummary === 'string' && contextSummary.trim()
+        ? `[Earlier Conversation Summary]:\n${contextSummary.trim()}`
+        : '',
       liveSearchContext,
     ]
       .filter(Boolean)

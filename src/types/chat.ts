@@ -33,6 +33,11 @@ export interface ChatMessage {
   sources?: GroundingSource[];
   createdAt: number;
   isError?: boolean;
+  isCached?: boolean;
+  similarityScore?: number;
+  modelId?: string;
+  modelComplexity?: 'light' | 'heavy';
+  actions?: string[];
 }
 
 export interface GroundingSource {
@@ -63,6 +68,10 @@ export interface ChatSession {
   id: string;
   title: string;
   messages: ChatMessage[];
+  /** Structured summary of messages before summarizedCount. */
+  contextSummary?: string;
+  /** Number of leading transcript messages represented by contextSummary. */
+  summarizedCount?: number;
   provider: ProviderMode;
   model: ModelId;
   customInstruction: string;

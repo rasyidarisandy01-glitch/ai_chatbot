@@ -24,10 +24,12 @@ import { ApiKeyModal } from '@/components/ApiKeyModal';
 import { OllamaSettingsModal } from '@/components/OllamaSettingsModal';
 import { ShortcutsModal } from '@/components/ShortcutsModal';
 import { ModelParametersModal } from '@/components/ModelParametersModal';
+import { SettingsModal } from '@/components/SettingsModal';
 import { MemoryModal } from '@/components/MemoryModal';
 import { VoiceCallModal } from '@/components/VoiceCallModal';
 import { ChatMessage } from '@/components/ChatMessage';
 import { ChatInput } from '@/components/ChatInput';
+import { CanvasPanel, type CanvasArtifact } from '@/components/CanvasPanel';
 import { useVoiceCall } from '@/hooks/useVoiceCall';
 import {
   processFilesToAttachments,
@@ -58,6 +60,18 @@ import {
   type MemoryItem,
 } from '@/lib/memory';
 import { parseGroundingResponse } from '@/lib/groundingSources';
+import { parseActionChoices } from '@/lib/actionChoices';
+import { routeQueryToModel } from '@/lib/modelRouter';
+import {
+  clearSemanticCache,
+  findSemanticCacheMatch,
+  getSemanticCacheCount,
+  saveSemanticCacheResponse,
+} from '@/lib/semanticCache';
+import {
+  readBooleanPreference,
+  writeBooleanPreference,
+} from '@/lib/storage';
 import {
   normalizeWebSearchResults,
   toGroundingSources,
@@ -151,6 +165,8 @@ const STARTER_PROMPTS = [
 const DEFAULT_REASONING_STORAGE_KEY = 'nyx_default_reasoning';
 const DEFAULT_WEB_SEARCH_STORAGE_KEY = 'nyx_default_web_search';
 const TAVILY_API_KEY_STORAGE_KEY = 'nyx_tavily_api_key';
+const SMART_ROUTING_STORAGE_KEY = 'nyx_smart_model_routing';
+const SEMANTIC_CACHE_ENABLED_STORAGE_KEY = 'nyx_semantic_cache_enabled';
 
 type StoredChatSession = ChatSession & { systemInstruction?: string };
 
@@ -207,11 +223,23 @@ export default function HomePage() {
     null
   );
   const [isSearchingWeb, setIsSearchingWeb] = useState(false);
+  const [semanticCacheEnabled, setSemanticCacheEnabled] = useState(true);
+  const [semanticCacheCount, setSemanticCacheCount] = useState(0);
+  const [smartRoutingEnabled, setSmartRoutingEnabled] = useState(true);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [canvasArtifact, setCanvasArtifact] = useState<CanvasArtifact | null>(null);
+  const [compactingSessionId, setCompactingSessionId] = useState<string | null>(
+    null
+  );
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fetchRequestIdRef = useRef(0);
+  const sendMessageRef = useRef<((prompt: string) => Promise<void>) | null>(
+    null
+  );
   const memoriesRef = useRef<MemoryItem[]>([]);
   const memoryEnabledRef = useRef(true);
   const memoryToastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -220,6 +248,8 @@ export default function HomePage() {
   const configurationToastTimeoutRef = useRef<
     ReturnType<typeof setTimeout> | null
   >(null);
+  const compactingSessionIdsRef = useRef(new Set<string>());
+  const compactionFailedAtRef = useRef(new Map<string, number>());
 
   const voiceCall = useVoiceCall({
     onSubmit: (text, callbacks) =>
@@ -489,6 +519,13 @@ export default function HomePage() {
   // Safely load sessions, API key, and Ollama URL from localStorage after mount
   useEffect(() => {
     queueMicrotask(() => {
+      setSemanticCacheEnabled(
+        readBooleanPreference(SEMANTIC_CACHE_ENABLED_STORAGE_KEY, true)
+      );
+      setSmartRoutingEnabled(
+        readBooleanPreference(SMART_ROUTING_STORAGE_KEY, true)
+      );
+      setSemanticCacheCount(getSemanticCacheCount());
       let storedKey = '';
       let storedOllamaUrl = DEFAULT_OLLAMA_URL;
       const storedParams = readStoredModelParameters();
@@ -697,9 +734,154 @@ export default function HomePage() {
       ? activeSession.model
       : fallbackModel;
 
+  const compactSession = useCallback(
+    async (sessionId: string, force = false) => {
+      const session = sessions.find((item) => item.id === sessionId);
+      if (!session || compactingSessionIdsRef.current.has(sessionId)) return;
+      const summarizedCount = Math.min(
+        session.messages.length,
+        Math.max(0, session.summarizedCount ?? 0)
+      );
+      const unsummarized = session.messages.length - summarizedCount;
+      const unsummarizedMessages = session.messages.slice(summarizedCount);
+      const estimatedCharacters = unsummarizedMessages.reduce(
+        (total, message) =>
+          total +
+          message.text.length +
+          (message.attachments ?? []).reduce(
+            (attachmentTotal, attachment) =>
+              attachmentTotal + (attachment.textContent?.length ?? 0),
+            0
+          ),
+        0
+      );
+      if (!force && unsummarized <= 12 && estimatedCharacters <= 16000) return;
+
+      const targetEnd = Math.max(summarizedCount, session.messages.length - 6);
+      if (targetEnd <= summarizedCount) return;
+      if (
+        !force &&
+        compactionFailedAtRef.current.get(sessionId) === session.messages.length
+      ) {
+        return;
+      }
+
+      const newlyAgedMessages = session.messages
+        .slice(summarizedCount, targetEnd)
+        .map((message) => ({
+          role: message.role,
+          text: message.text,
+          ...(message.attachments?.length
+            ? {
+                attachments: message.attachments.map((attachment) => ({
+                  name: attachment.name,
+                  mimeType: attachment.mimeType,
+                  kind: attachment.kind,
+                  ...(attachment.textContent
+                    ? { textContent: attachment.textContent }
+                    : {}),
+                })),
+              }
+            : {}),
+        }));
+      compactingSessionIdsRef.current.add(sessionId);
+      setCompactingSessionId(sessionId);
+
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (session.provider === 'gemini' && apiKey.trim()) {
+          headers['x-gemini-api-key'] = apiKey.trim();
+        }
+        if (session.provider === 'ollama' && ollamaUrl.trim()) {
+          headers['x-ollama-url'] = ollamaUrl.trim();
+        }
+        const response = await fetch('/api/summarize', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            previousSummary: session.contextSummary,
+            messages: newlyAgedMessages,
+            provider: session.provider === 'gemini' ? 'cloud' : 'local',
+            model: session.model || pickDefaultModel(models, session.provider),
+          }),
+        });
+        const result = (await response.json()) as {
+          summary?: string;
+          error?: string;
+        };
+        if (!response.ok || !result.summary?.trim()) {
+          throw new Error(result.error || 'Conversation summarization failed.');
+        }
+        setSessions((previous) =>
+          previous.map((item) =>
+            item.id === sessionId &&
+            (item.summarizedCount ?? 0) === summarizedCount &&
+            item.contextSummary === session.contextSummary
+              ? {
+                  ...item,
+                  contextSummary: result.summary!.trim(),
+                  summarizedCount: targetEnd,
+                  updatedAt: Date.now(),
+                }
+              : item
+          )
+        );
+        compactionFailedAtRef.current.delete(sessionId);
+      } catch (error) {
+        compactionFailedAtRef.current.set(sessionId, session.messages.length);
+        if (force) {
+          showConfigurationToast(
+            error instanceof Error
+              ? error.message
+              : 'Unable to compact this conversation right now.'
+          );
+        }
+      } finally {
+        compactingSessionIdsRef.current.delete(sessionId);
+        setCompactingSessionId((current) =>
+          current === sessionId ? null : current
+        );
+      }
+    },
+    [sessions, apiKey, ollamaUrl, models, showConfigurationToast]
+  );
+
+  useEffect(() => {
+    if (isStreaming) return;
+    for (const session of sessions) {
+      const count = Math.min(
+        session.messages.length,
+        Math.max(0, session.summarizedCount ?? 0)
+      );
+      const unsummarized = session.messages.slice(count);
+      const characters = unsummarized.reduce(
+        (total, message) =>
+          total +
+          message.text.length +
+          (message.attachments ?? []).reduce(
+            (attachmentTotal, attachment) =>
+              attachmentTotal + (attachment.textContent?.length ?? 0),
+            0
+          ),
+        0
+      );
+      if (unsummarized.length <= 12 && characters <= 16000) continue;
+      const timer = window.setTimeout(
+        () => void compactSession(session.id),
+        0
+      );
+      return () => window.clearTimeout(timer);
+    }
+  }, [sessions, isStreaming, compactSession]);
+
   const lastUserMessage = activeSession?.messages
     .filter((m) => m.role === 'user')
     .at(-1)?.text;
+  const lastActiveMessage = activeSession?.messages.at(-1);
+  const latestAssistantMessageId =
+    lastActiveMessage?.role === 'model' ? lastActiveMessage.id : undefined;
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -843,11 +1025,36 @@ export default function HomePage() {
 
   function handleSelectModel(model: ModelId) {
     if (!activeSession) return;
+    setSmartRoutingEnabled(false);
+    if (!writeBooleanPreference(SMART_ROUTING_STORAGE_KEY, false)) {
+      showConfigurationToast(
+        'Unable to save the model pin; Smart Model Routing may re-enable after reload.'
+      );
+    }
     setSessions((prev) =>
       prev.map((s) =>
         s.id === activeSession.id ? { ...s, model, updatedAt: Date.now() } : s
       )
     );
+  }
+
+  function handleToggleSmartRouting(enabled: boolean) {
+    setSmartRoutingEnabled(enabled);
+    if (!writeBooleanPreference(SMART_ROUTING_STORAGE_KEY, enabled)) {
+      showConfigurationToast('Unable to save Smart Model Routing preference.');
+    }
+  }
+
+  function handleToggleSemanticCache(enabled: boolean) {
+    setSemanticCacheEnabled(enabled);
+    if (!writeBooleanPreference(SEMANTIC_CACHE_ENABLED_STORAGE_KEY, enabled)) {
+      showConfigurationToast('Unable to save Semantic Cache preference.');
+    }
+  }
+
+  function handleClearSemanticCache() {
+    clearSemanticCache();
+    setSemanticCacheCount(getSemanticCacheCount());
   }
 
   function handleChangeModelParameters(next: ModelParameters) {
@@ -964,12 +1171,17 @@ export default function HomePage() {
     );
   }
 
+  useEffect(() => {
+    sendMessageRef.current = sendMessage;
+  });
+
   // Global keyboard shortcuts
   useEffect(() => {
     function handleGlobalKeyDown(e: globalThis.KeyboardEvent) {
       const anyModalOpen =
         customInstructionModalOpen ||
         parametersModalOpen ||
+        settingsModalOpen ||
         apiKeyModalOpen ||
         ollamaModalOpen ||
         memoryModalOpen ||
@@ -1004,6 +1216,7 @@ export default function HomePage() {
           e.preventDefault();
           setCustomInstructionModalOpen(false);
           setParametersModalOpen(false);
+          setSettingsModalOpen(false);
           setApiKeyModalOpen(false);
           setOllamaModalOpen(false);
           setMemoryModalOpen(false);
@@ -1030,6 +1243,7 @@ export default function HomePage() {
         if (
           !customInstructionModalOpen &&
           !parametersModalOpen &&
+          !settingsModalOpen &&
           !apiKeyModalOpen &&
           !ollamaModalOpen &&
           !memoryModalOpen &&
@@ -1053,6 +1267,7 @@ export default function HomePage() {
         if (
           !customInstructionModalOpen &&
           !parametersModalOpen &&
+          !settingsModalOpen &&
           !apiKeyModalOpen &&
           !ollamaModalOpen &&
           !shortcutsModalOpen &&
@@ -1098,6 +1313,7 @@ export default function HomePage() {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i') {
         if (
           !parametersModalOpen &&
+          !settingsModalOpen &&
           !apiKeyModalOpen &&
           !ollamaModalOpen &&
           !memoryModalOpen &&
@@ -1114,6 +1330,7 @@ export default function HomePage() {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
         if (
           !customInstructionModalOpen &&
+          !settingsModalOpen &&
           !apiKeyModalOpen &&
           !ollamaModalOpen &&
           !memoryModalOpen &&
@@ -1127,6 +1344,25 @@ export default function HomePage() {
       }
 
       if (anyModalOpen) return;
+
+      // Alt+1..3 -> Trigger a suggested action from the latest assistant reply
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        /^[1-3]$/.test(e.key)
+      ) {
+        const latestMessage = activeSession?.messages.at(-1);
+        const latestAssistant =
+          latestMessage?.role === 'model' ? latestMessage : undefined;
+        const action = latestAssistant?.actions?.[Number(e.key) - 1];
+        if (!isStreaming && action) {
+          e.preventDefault();
+          void sendMessageRef.current?.(action);
+        }
+        return;
+      }
 
       // '/' or Ctrl+K / Cmd+K -> Focus main chat textarea
       const isSlashFocus =
@@ -1218,6 +1454,7 @@ export default function HomePage() {
   }, [
     customInstructionModalOpen,
     parametersModalOpen,
+    settingsModalOpen,
     apiKeyModalOpen,
     ollamaModalOpen,
     memoryModalOpen,
@@ -1261,6 +1498,7 @@ export default function HomePage() {
     overrideText?: string,
     options: {
       voiceCall?: boolean;
+      updateCache?: boolean;
       onController?: (controller: AbortController) => void;
       onText?: (delta: string) => void;
       rerunFrom?: {
@@ -1285,7 +1523,17 @@ export default function HomePage() {
 
     const targetSessionId = activeSession.id;
     const targetProvider = activeProvider;
-    const targetModel = effectiveModel;
+    const modelRoute = routeQueryToModel(
+      promptText,
+      attachmentsToSend.length > 0,
+      activeSession.reasoningEnabled,
+      models,
+      activeProvider
+    );
+    const targetModel =
+      smartRoutingEnabled && modelRoute.model
+        ? modelRoute.model
+        : effectiveModel;
     const targetMemoryEnabled = memoryEnabledRef.current;
     const targetMemories = targetMemoryEnabled ? memoriesRef.current : [];
     const targetParams = normalizeModelParameters(
@@ -1295,16 +1543,53 @@ export default function HomePage() {
     const userMsg =
       options.rerunFrom?.userMessage ??
       createMessage('user', promptText, attachmentsToSend);
-    const assistantMsg = createMessage('model', '');
+    const assistantMsg: ChatMessageType = {
+      ...createMessage('model', ''),
+      modelId: targetModel,
+      modelComplexity: modelRoute.complexity,
+    };
     const assistantMsgId = assistantMsg.id;
+    const semanticContext = {
+      provider: targetProvider,
+      customInstructions: activeSession.customInstruction,
+      hasAttachments:
+        attachmentsToSend.length > 0 ||
+        activeSession.messages.some(
+          (message) => (message.attachments?.length ?? 0) > 0
+        ),
+      webSearch: activeSession.webSearchEnabled,
+      isRerun: Boolean(options.rerunFrom),
+      reasoningEnabled: activeSession.reasoningEnabled,
+    };
 
+    const messagesBefore =
+      options.rerunFrom?.messagesBefore ?? activeSession.messages;
+    const conversationForApi = [...messagesBefore, userMsg];
+    const contextSummary = options.rerunFrom
+      ? undefined
+      : activeSession.contextSummary;
+    const summarizedCount = options.rerunFrom
+      ? 0
+      : Math.min(
+          conversationForApi.length,
+          Math.max(0, activeSession.summarizedCount ?? 0)
+        );
+    let unsummarizedMessages = conversationForApi
+      .slice(summarizedCount)
+      .filter((message) => !message.isError);
+    const failedAtLength = compactionFailedAtRef.current.get(activeSession.id);
+    if (
+      compactingSessionIdsRef.current.has(activeSession.id) ||
+      (failedAtLength !== undefined &&
+        conversationForApi.length <= failedAtLength + 1)
+    ) {
+      unsummarizedMessages = sliceMessagesForContext(
+        unsummarizedMessages,
+        10
+      );
+    }
     const historyForApi = sliceMessagesForContext(
-      [
-        ...(options.rerunFrom?.messagesBefore ?? activeSession.messages),
-        userMsg,
-      ]
-        .filter((m) => !m.isError)
-        .map((m) => ({
+      unsummarizedMessages.map((m) => ({
           role: m.role,
           text: m.text,
           ...(m.attachments && m.attachments.length > 0
@@ -1324,7 +1609,6 @@ export default function HomePage() {
       targetParams.contextWindow
     );
 
-    const messagesBefore = options.rerunFrom?.messagesBefore ?? activeSession.messages;
     const isFirstUserMessage = !messagesBefore.some(
       (message) => message.role === 'user' && !message.isError
     );
@@ -1337,6 +1621,9 @@ export default function HomePage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     options.onController?.(controller);
+    if (options.rerunFrom) {
+      compactionFailedAtRef.current.delete(targetSessionId);
+    }
 
     setInput('');
     setPendingAttachments([]);
@@ -1352,6 +1639,9 @@ export default function HomePage() {
               provider: targetProvider,
               model: targetModel,
               title: nextTitle,
+              ...(options.rerunFrom
+                ? { contextSummary: undefined, summarizedCount: 0 }
+                : {}),
               messages: [...messagesBefore, userMsg, assistantMsg],
               updatedAt: Date.now(),
             }
@@ -1365,6 +1655,41 @@ export default function HomePage() {
     let webSearchDate: string | undefined;
 
     try {
+      if (semanticCacheEnabled && !options.voiceCall) {
+        const cacheMatch = findSemanticCacheMatch(promptText, semanticContext);
+        if (cacheMatch) {
+          setSemanticCacheCount(getSemanticCacheCount());
+          await new Promise((resolve) => window.setTimeout(resolve, 50));
+          setSessions((previous) =>
+            previous.map((session) =>
+              session.id === targetSessionId
+                ? {
+                    ...session,
+                    updatedAt: Date.now(),
+                    messages: session.messages.map((message) =>
+                      message.id === assistantMsgId
+                        ? {
+                            ...message,
+                            text: cacheMatch.entry.response,
+                            isCached: true,
+                            similarityScore: cacheMatch.similarityScore,
+                            modelId: cacheMatch.entry.modelId,
+                            modelComplexity:
+                              cacheMatch.entry.modelComplexity,
+                            ...(cacheMatch.entry.actions
+                              ? { actions: cacheMatch.entry.actions }
+                              : {}),
+                          }
+                        : message
+                    ),
+                  }
+                : session
+            )
+          );
+          return;
+        }
+      }
+
       if (activeSession.webSearchEnabled && promptText) {
         setIsSearchingWeb(true);
         try {
@@ -1447,6 +1772,7 @@ export default function HomePage() {
         signal: controller.signal,
         body: JSON.stringify({
           messages: historyForApi,
+          ...(contextSummary?.trim() ? { contextSummary } : {}),
           model: targetModel,
           customInstruction: activeSession.customInstruction,
           reasoningEnabled: activeSession.reasoningEnabled,
@@ -1493,7 +1819,8 @@ export default function HomePage() {
           memorySnapshot.text,
           true
         );
-        const snapshot = groundingSnapshot.text;
+        const actionSnapshot = parseActionChoices(groundingSnapshot.text);
+        const snapshot = actionSnapshot.text;
         if (options.voiceCall && options.onText) {
           const delta = snapshot.slice(reportedVoiceText.length);
           if (delta) options.onText(delta);
@@ -1530,7 +1857,8 @@ export default function HomePage() {
 
       const parsedResponse = parseMemoryResponse(accumulated);
       const parsedGrounding = parseGroundingResponse(parsedResponse.text);
-      const finalResponse = parsedGrounding.text;
+      const finalActionChoices = parseActionChoices(parsedGrounding.text);
+      const finalResponse = finalActionChoices.text;
       if (options.voiceCall && options.onText) {
         const delta = finalResponse.slice(reportedVoiceText.length);
         if (delta) options.onText(delta);
@@ -1546,6 +1874,9 @@ export default function HomePage() {
                     ? {
                         ...m,
                         text: finalResponse,
+                        ...(finalActionChoices.actions.length > 0
+                          ? { actions: finalActionChoices.actions }
+                          : {}),
                         ...(parsedGrounding.sources.length > 0
                           ? { sources: parsedGrounding.sources }
                           : {}),
@@ -1556,6 +1887,23 @@ export default function HomePage() {
             : s
         )
       );
+
+      if (
+        semanticCacheEnabled &&
+        !options.voiceCall &&
+        (!options.rerunFrom || options.updateCache)
+      ) {
+        saveSemanticCacheResponse(
+          promptText,
+          finalResponse,
+          { ...semanticContext, isRerun: false },
+          targetModel,
+          modelRoute.complexity,
+          Date.now(),
+          finalActionChoices.actions
+        );
+        setSemanticCacheCount(getSemanticCacheCount());
+      }
 
       if (memoryEnabledRef.current && parsedResponse.memories.length > 0) {
         const currentMemories = memoriesRef.current;
@@ -1656,6 +2004,7 @@ export default function HomePage() {
         messagesBefore: messages.slice(0, userIndex),
         userMessage,
       },
+      updateCache: Boolean(messages[index]?.isCached),
     });
   }
 
@@ -1684,6 +2033,10 @@ export default function HomePage() {
           modelsError={modelsError}
           selectedModel={effectiveModel}
           onSelectModel={handleSelectModel}
+          autoRoutingEnabled={smartRoutingEnabled}
+          onToggleAutoRouting={() =>
+            handleToggleSmartRouting(!smartRoutingEnabled)
+          }
           temperature={activeModelParameters.temperature}
           customInstruction={activeSession?.customInstruction ?? ''}
           customInstructionLocked={
@@ -1704,6 +2057,10 @@ export default function HomePage() {
           onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
           onOpenOllamaSettings={() => setOllamaModalOpen(true)}
           onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+          onOpenSettings={() => {
+            setSemanticCacheCount(getSemanticCacheCount());
+            setSettingsModalOpen(true);
+          }}
           memoryCount={memories.length}
           onOpenMemoryModal={() => setMemoryModalOpen(true)}
           onToggleTheme={handleToggleTheme}
@@ -1789,6 +2146,77 @@ export default function HomePage() {
             </div>
           ) : activeSession && activeSession.messages.length > 0 ? (
             <div className="mx-auto max-w-3xl py-6 space-y-2">
+              {(activeSession.contextSummary ||
+                compactingSessionId === activeSession.id ||
+                activeSession.messages.length > 6) && (
+                <section className="mx-4 mb-4 rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2.5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300 sm:mx-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Brain className="h-4 w-4 text-blue-500" />
+                    {activeSession.contextSummary ? (
+                      <button
+                        type="button"
+                        onClick={() => setSummaryExpanded((expanded) => !expanded)}
+                        className="text-xs font-medium hover:text-blue-600 dark:hover:text-blue-300"
+                      >
+                        Context Compacted
+                        <span className="ml-1.5 font-normal text-zinc-500 dark:text-zinc-400">
+                          {activeSession.summarizedCount ?? 0} messages summarized
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="text-xs font-medium">
+                        {compactingSessionId === activeSession.id
+                          ? 'Compacting conversation context…'
+                          : 'Conversation context'}
+                      </span>
+                    )}
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          compactingSessionId === activeSession.id ||
+                          activeSession.messages.length <=
+                            (activeSession.summarizedCount ?? 0) + 6
+                        }
+                        onClick={() => void compactSession(activeSession.id, true)}
+                        className="rounded-md px-2 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-500/10 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-300 dark:hover:bg-blue-500/15"
+                      >
+                        {activeSession.contextSummary ? 'Compact now' : 'Compact'}
+                      </button>
+                      {activeSession.contextSummary && (
+                        <button
+                          type="button"
+                          disabled={isStreaming}
+                          onClick={() => {
+                            compactionFailedAtRef.current.delete(activeSession.id);
+                            setSessions((previous) =>
+                              previous.map((session) =>
+                                session.id === activeSession.id
+                                  ? {
+                                      ...session,
+                                      contextSummary: undefined,
+                                      summarizedCount: 0,
+                                      updatedAt: Date.now(),
+                                    }
+                                  : session
+                              )
+                            );
+                            setSummaryExpanded(false);
+                          }}
+                          className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-500 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {summaryExpanded && activeSession.contextSummary && (
+                    <pre className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-zinc-200 pt-2 text-xs leading-relaxed text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
+                      {activeSession.contextSummary}
+                    </pre>
+                  )}
+                </section>
+              )}
               {activeSession.messages.map((msg, index) => (
                 <ChatMessage
                   key={msg.id}
@@ -1802,8 +2230,12 @@ export default function HomePage() {
                   }
                   isStreaming={isStreaming && msg.id === streamingMessageId}
                   reasoningEnabled={activeSession.reasoningEnabled}
+                  isLatestAssistant={msg.id === latestAssistantMessageId}
                   onEditRerun={handleEditAndRerun}
                   onRegenerate={handleRegenerate}
+                  onActionSelect={(action) => void sendMessage(action)}
+                  onStyleModifier={(prompt) => void sendMessage(prompt)}
+                  onOpenCanvas={setCanvasArtifact}
                 />
               ))}
               <div ref={messagesEndRef} className="h-4" />
@@ -1870,6 +2302,16 @@ export default function HomePage() {
         />
       </div>
 
+      {canvasArtifact && (
+        <CanvasPanel
+          artifact={canvasArtifact}
+          onClose={() => setCanvasArtifact(null)}
+          onChangeContent={(content) =>
+            setCanvasArtifact((prev) => (prev ? { ...prev, content } : null))
+          }
+        />
+      )}
+
       {parametersModalOpen && (
         <ModelParametersModal
           isOpen={parametersModalOpen}
@@ -1933,6 +2375,19 @@ export default function HomePage() {
           onUpdateMemory={handleUpdateMemory}
           onDeleteMemory={handleDeleteMemory}
           onClearMemories={handleClearMemories}
+        />
+      )}
+
+      {settingsModalOpen && (
+        <SettingsModal
+          isOpen={settingsModalOpen}
+          semanticCacheEnabled={semanticCacheEnabled}
+          cacheCount={semanticCacheCount}
+          smartRoutingEnabled={smartRoutingEnabled}
+          onClose={() => setSettingsModalOpen(false)}
+          onToggleSemanticCache={handleToggleSemanticCache}
+          onClearCache={handleClearSemanticCache}
+          onToggleSmartRouting={handleToggleSmartRouting}
         />
       )}
 

@@ -19,6 +19,7 @@ import {
   Sun,
   Brain,
   Globe,
+  Zap,
 } from 'lucide-react';
 import type { ModelId, ModelOption, ProviderMode } from '@/types/chat';
 
@@ -30,6 +31,8 @@ interface HeaderProps {
   modelsError: string | null;
   selectedModel: ModelId;
   onSelectModel: (model: ModelId) => void;
+  autoRoutingEnabled: boolean;
+  onToggleAutoRouting: () => void;
   temperature: number;
   reasoningEnabled: boolean;
   onToggleReasoning: () => void;
@@ -44,6 +47,7 @@ interface HeaderProps {
   onOpenApiKeyModal: () => void;
   onOpenOllamaSettings: () => void;
   onOpenShortcutsModal: () => void;
+  onOpenSettings: () => void;
   memoryCount: number;
   onOpenMemoryModal: () => void;
   onToggleTheme: () => void;
@@ -67,6 +71,8 @@ export function Header({
   modelsError,
   selectedModel,
   onSelectModel,
+  autoRoutingEnabled,
+  onToggleAutoRouting,
   temperature,
   reasoningEnabled,
   onToggleReasoning,
@@ -81,6 +87,7 @@ export function Header({
   onOpenApiKeyModal,
   onOpenOllamaSettings,
   onOpenShortcutsModal,
+  onOpenSettings,
   memoryCount,
   onOpenMemoryModal,
   onToggleTheme,
@@ -189,15 +196,17 @@ export function Header({
     }
   }
 
-  const buttonLabel = isLoadingModels
-    ? 'Loading models...'
-    : currentModel
-      ? currentModel.displayName
-      : modelsError
-        ? provider === 'ollama'
-          ? 'Ollama offline'
-          : 'No models available'
-        : 'Select model';
+  const buttonLabel = autoRoutingEnabled
+    ? 'Auto-Route'
+    : isLoadingModels
+      ? 'Loading models...'
+      : currentModel
+        ? currentModel.displayName
+        : modelsError
+          ? provider === 'ollama'
+            ? 'Ollama offline'
+            : 'No models available'
+          : 'Select model';
 
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/85 px-2.5 sm:px-5 backdrop-blur-md">
@@ -292,7 +301,6 @@ export function Header({
 
           {dropdownOpen && (
             <div
-              role="listbox"
               className="absolute left-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-1.5 shadow-2xl shadow-black/50"
             >
               {isLoadingModels ? (
@@ -334,8 +342,45 @@ export function Header({
                   </button>
                 </div>
               ) : (
-                models.map((option, idx) => {
+                <>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoRoutingEnabled}
+                    onClick={onToggleAutoRouting}
+                    className="mb-1.5 flex w-full items-center gap-3 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-3 py-2.5 text-left transition-colors hover:bg-blue-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <Zap className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-zinc-200">
+                        Auto-Route
+                      </span>
+                      <span className="mt-0.5 block text-[11px] text-zinc-500">
+                        {autoRoutingEnabled
+                          ? 'Choose a model based on prompt complexity'
+                          : 'Off — selected model is pinned'}
+                      </span>
+                    </span>
+                    <span
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                        autoRoutingEnabled ? 'bg-blue-600' : 'bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                          autoRoutingEnabled ? 'translate-x-4' : ''
+                        }`}
+                      />
+                    </span>
+                  </button>
+                  <div
+                    role="listbox"
+                    aria-label="Available models"
+                    className="space-y-0.5"
+                  >
+                {models.map((option, idx) => {
                   const isSelected =
+                    !autoRoutingEnabled &&
                     option.id === (currentModel?.id ?? selectedModel);
                   const isHighlighted = idx === highlightedIndex;
                   const sizeLabel = formatModelSize(option.size);
@@ -395,7 +440,9 @@ export function Header({
                       )}
                     </button>
                   );
-                })
+                })}
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -543,6 +590,21 @@ export function Header({
                 <kbd className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
                   Alt Y
                 </kbd>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setControlsOpen(false);
+                  onOpenSettings();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <Settings2 className="h-4 w-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 text-sm text-zinc-200">
+                  Settings
+                </span>
               </button>
 
               <div className="my-1.5 border-t border-zinc-800" />

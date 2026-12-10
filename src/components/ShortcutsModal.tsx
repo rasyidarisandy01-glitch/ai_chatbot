@@ -38,6 +38,7 @@ const SHORTCUT_GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ['Shift', 'Enter'], description: 'Insert new line' },
       { keys: ['↑'], description: 'Recall last sent message (when input is empty)' },
       { keys: ['Space'], description: 'Interrupt Nyx while in Voice Call Mode' },
+      { keys: ['Alt+1', 'Alt+2', 'Alt+3'], description: 'Trigger AI Action Choice' },
       { keys: ['Esc'], description: 'Stop streaming, end voice call, close modal, or blur input' },
     ],
   },

@@ -18,12 +18,18 @@ import {
   FileCode,
   AlertCircle,
   Phone,
+  Sparkles,
 } from 'lucide-react';
 import {
   ACCEPTED_FILE_EXTENSIONS,
   MAX_ATTACHMENTS,
   formatFileSize,
 } from '@/lib/attachments';
+import {
+  getAllPromptTemplates,
+  PROMPTS_UPDATED_EVENT,
+  type PromptTemplate,
+} from '@/lib/promptLibrary';
 import type { ChatAttachment } from '@/types/chat';
 
 interface ChatInputProps {
@@ -59,6 +65,60 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = inputRef ?? internalRef;
   const [isDragging, setIsDragging] = useState(false);
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplate[]>([]);
+  const [cursorPos, setCursorPos] = useState(0);
+  const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+
+  useEffect(() => {
+    setPromptTemplates(getAllPromptTemplates());
+    function handlePromptsUpdated() {
+      setPromptTemplates(getAllPromptTemplates());
+    }
+    window.addEventListener(PROMPTS_UPDATED_EVENT, handlePromptsUpdated);
+    return () =>
+      window.removeEventListener(PROMPTS_UPDATED_EVENT, handlePromptsUpdated);
+  }, []);
+
+  const beforeCursor = value.slice(0, cursorPos);
+  const slashMatch = !isStreaming
+    ? /(?:^|\s)(\/[a-z0-9/_-]*)$/i.exec(beforeCursor)
+    : null;
+  const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : null;
+  const slashStartIndex = slashMatch
+    ? beforeCursor.length - slashMatch[1].length
+    : -1;
+
+  const filteredPrompts =
+    slashQuery !== null && !slashDismissed
+      ? promptTemplates.filter(
+          (item) =>
+            item.command.toLowerCase().includes(slashQuery) ||
+            item.title.toLowerCase().includes(slashQuery.slice(1))
+        )
+      : [];
+  const isSlashMenuOpen = slashQuery !== null && !slashDismissed && filteredPrompts.length > 0;
+
+  useEffect(() => {
+    setSelectedPromptIndex(0);
+  }, [slashQuery]);
+
+  function applyPromptTemplate(template: PromptTemplate) {
+    if (slashStartIndex < 0) return;
+    const before = value.slice(0, slashStartIndex);
+    const after = value.slice(cursorPos);
+    const nextValue = `${before}${template.prompt}${after}`;
+    const nextCursor = before.length + template.prompt.length;
+    onChange(nextValue);
+    setSlashDismissed(true);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCursor, nextCursor);
+      setCursorPos(nextCursor);
+    });
+  }
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -68,6 +128,32 @@ export function ChatInput({
   }, [value, textareaRef]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isSlashMenuOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedPromptIndex((prev) => (prev + 1) % filteredPrompts.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedPromptIndex(
+          (prev) => (prev - 1 + filteredPrompts.length) % filteredPrompts.length
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = filteredPrompts[selectedPromptIndex] ?? filteredPrompts[0];
+        if (chosen) applyPromptTemplate(chosen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!isStreaming && (value.trim().length > 0 || attachments.length > 0)) {
@@ -127,7 +213,64 @@ export function ChatInput({
 
   return (
     <div className="border-t border-zinc-800/80 bg-zinc-950/90 px-3 sm:px-6 py-3.5 backdrop-blur-md">
-      <div className="mx-auto max-w-3xl">
+      <div className="relative mx-auto max-w-3xl">
+        {isSlashMenuOpen && (
+          <div
+            role="listbox"
+            aria-label="Slash commands"
+            className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-700/90 dark:bg-zinc-900"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] font-medium text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-3 w-3 text-blue-500" />
+                Slash Commands & Prompt Library
+              </span>
+              <span className="hidden sm:inline">↑↓ pilih • Enter/Tab pakai</span>
+            </div>
+            <div className="max-h-56 overflow-y-auto p-1.5">
+              {filteredPrompts.map((item, idx) => {
+                const active = idx === selectedPromptIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyPromptTemplate(item);
+                    }}
+                    onMouseEnter={() => setSelectedPromptIndex(idx)}
+                    className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'bg-blue-500/10 text-blue-700 dark:bg-blue-500/15 dark:text-blue-200'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
+                          {item.command}
+                        </span>
+                        <span className="truncate text-xs font-medium">
+                          {item.title}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {item.prompt.trim()}
+                      </p>
+                    </div>
+                    {!item.isBuiltIn && (
+                      <span className="shrink-0 rounded-full border border-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                        Custom
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {attachmentError && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
             <div className="flex items-center gap-2 min-w-0">
@@ -250,7 +393,17 @@ export function ChatInput({
               ref={textareaRef}
               rows={1}
               value={value}
-              onChange={(e) => onChange(e.target.value)}
+              onChange={(e) => {
+                setSlashDismissed(false);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                onChange(e.target.value);
+              }}
+              onClick={(e) =>
+                setCursorPos(e.currentTarget.selectionStart ?? value.length)
+              }
+              onKeyUp={(e) =>
+                setCursorPos(e.currentTarget.selectionStart ?? value.length)
+              }
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               disabled={isStreaming}

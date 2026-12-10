@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
@@ -23,6 +23,10 @@ import {
   Eye,
   EyeOff,
   Files,
+  Zap,
+  Play,
+  Square,
+  PanelRightOpen,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { formatFileSize } from '@/lib/attachments';
@@ -30,7 +34,23 @@ import {
   inferGeneratedDocumentFilenames,
   tryParseGeneratedJson,
 } from '@/lib/generatedFiles';
+import {
+  isStudyDeckTag,
+  looksLikeStudyDeckRaw,
+  parseStudyDeck,
+} from '@/lib/studyDeck';
+import { StudyDeck, StudyDeckLoadingCard } from '@/components/StudyDeck';
+import {
+  isRunnableLanguage,
+  runCodeInWorker,
+  type CodeOutputLine,
+  type CodeRunHandle,
+} from '@/lib/codeRunner';
+import { CodeRunnerOutput } from '@/components/CodeRunnerOutput';
+import type { CanvasArtifact } from '@/components/CanvasPanel';
 import type { ChatMessage as ChatMessageType } from '@/types/chat';
+
+const REMARK_PLUGINS = [remarkGfm];
 
 interface ChatMessageProps {
   message: ChatMessageType;
@@ -38,8 +58,51 @@ interface ChatMessageProps {
   userPrompt?: string;
   isStreaming?: boolean;
   reasoningEnabled?: boolean;
+  isLatestAssistant?: boolean;
   onEditRerun: (index: number, text: string) => void;
   onRegenerate: (index: number) => void;
+  onActionSelect: (action: string) => void;
+  onStyleModifier: (prompt: string) => void;
+  onOpenCanvas?: (artifact: CanvasArtifact) => void;
+}
+
+function isIndonesianResponse(text: string): boolean {
+  return /\b(anda|adalah|agar|atau|bisa|dalam|dari|dengan|ini|itu|karena|ke|kita|langkah|membuat|menjadi|untuk|yang)\b/i.test(
+    text
+  );
+}
+
+function getStyleModifiers(text: string) {
+  if (isIndonesianResponse(text)) {
+    return [
+      {
+        label: 'TL;DR (Persingkat)',
+        prompt: 'Ringkas jawaban terakhir menjadi poin-poin inti yang singkat dan padat.',
+      },
+      {
+        label: 'Deeper (Perdalam)',
+        prompt: 'Jelaskan lebih mendalam dan teknis dari jawaban terakhir beserta contoh konkretnya.',
+      },
+      {
+        label: 'Table / Bullets (Format Tabel)',
+        prompt: 'Ubah informasi pada jawaban terakhir menjadi tabel perbandingan atau daftar terstruktur yang rapi.',
+      },
+    ];
+  }
+  return [
+    {
+      label: 'TL;DR',
+      prompt: 'Summarize your last answer into concise, focused key points.',
+    },
+    {
+      label: 'Deeper',
+      prompt: 'Explain the last answer in greater technical depth with concrete examples.',
+    },
+    {
+      label: 'Table / Bullets',
+      prompt: 'Turn the information in your last answer into a clear comparison table or structured list.',
+    },
+  ];
 }
 
 function splitThinkingContent(text: string, isStreaming: boolean) {
@@ -149,6 +212,12 @@ function extractGeneratedFiles(text: string, userPrompt: string): GeneratedFile[
     const specifiedFilename =
       filenameParts.join(':') || findPrecedingFilename(text, match.index);
     const content = match[2].replace(/\n$/, '');
+    if (
+      normalizedLanguage === 'json' &&
+      (isStudyDeckTag(filenameParts.join(':')) || Boolean(parseStudyDeck(content)))
+    ) {
+      continue;
+    }
     const safeFilename = specifiedFilename
       ? safeGeneratedFilename(specifiedFilename)
       : null;
@@ -298,15 +367,50 @@ function CodeBlock({
   filename,
   value,
   compact = false,
+  onOpenCanvas,
 }: {
   language: string;
   filename?: string;
   value: string;
   compact?: boolean;
+  onOpenCanvas?: (artifact: CanvasArtifact) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [sourceVisible, setSourceVisible] = useState(false);
+  const [isRunning, setIsRunning] = useState(false);
+  const [runStatus, setRunStatus] = useState<string | null>(null);
+  const [outputLines, setOutputLines] = useState<CodeOutputLine[]>([]);
+  const runHandleRef = useRef<CodeRunHandle | null>(null);
+  const runnableLang = isRunnableLanguage(language);
+
+  useEffect(() => {
+    return () => {
+      runHandleRef.current?.stop();
+    };
+  }, []);
+
+  function handleRun() {
+    if (!runnableLang) return;
+    runHandleRef.current?.stop();
+    setOutputLines([]);
+    setIsRunning(true);
+    runHandleRef.current = runCodeInWorker(runnableLang, value, {
+      onLine: (line) => setOutputLines((prev) => [...prev, line]),
+      onStatus: (status) => setRunStatus(status),
+      onFinish: () => {
+        setIsRunning(false);
+        runHandleRef.current = null;
+      },
+    });
+  }
+
+  function handleStop() {
+    runHandleRef.current?.stop();
+    runHandleRef.current = null;
+    setIsRunning(false);
+    setRunStatus(null);
+  }
 
   async function handleCopy() {
     try {
@@ -348,6 +452,53 @@ function CodeBlock({
           )}
         </div>
         <div className="ml-2 flex shrink-0 items-center gap-1">
+          {runnableLang && !compact && (
+            isRunning ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-1 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25 cursor-pointer"
+                aria-label="Stop execution"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRun}
+                className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/25 cursor-pointer"
+                aria-label={`Run ${language}`}
+              >
+                <Play className="h-3 w-3 fill-current" />
+                <span>Run</span>
+              </button>
+            )
+          )}
+          {onOpenCanvas && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenCanvas({
+                  id: `code-${filename || language}-${value.length}`,
+                  title: filename || language || 'Code',
+                  language,
+                  filename,
+                  content: value,
+                  initialTab:
+                    filename && /\.(?:html|svg|md)$/i.test(filename)
+                      ? 'preview'
+                      : 'code',
+                })
+              }
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#d4d4d8] transition-colors hover:bg-[#27272a] hover:text-[#fafafa] cursor-pointer"
+              title="Open in Canvas"
+              aria-label="Open in Canvas"
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Canvas</span>
+            </button>
+          )}
           {compact && (
             <button
               type="button"
@@ -413,6 +564,12 @@ function CodeBlock({
       >
         {value}
       </SyntaxHighlighter>}
+      <CodeRunnerOutput
+        lines={outputLines}
+        status={runStatus}
+        isRunning={isRunning}
+        onClear={() => setOutputLines([])}
+      />
     </div>
   );
 }
@@ -423,8 +580,12 @@ export function ChatMessage({
   userPrompt = '',
   isStreaming = false,
   reasoningEnabled = false,
+  isLatestAssistant = false,
   onEditRerun,
   onRegenerate,
+  onActionSelect,
+  onStyleModifier,
+  onOpenCanvas,
 }: ChatMessageProps) {
   const [thinkingExpandedOverride, setThinkingExpandedOverride] = useState<
     boolean | null
@@ -435,14 +596,214 @@ export function ChatMessage({
   const [copyError, setCopyError] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [modifierOpen, setModifierOpen] = useState(false);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const isUser = message.role === 'user';
   const parsedContent = splitThinkingContent(message.text, isStreaming);
   const answerText = parsedContent.answer;
+  const styleModifiers = getStyleModifiers(answerText);
   const generatedFiles =
     !isUser && !isStreaming
       ? extractGeneratedFiles(answerText, userPrompt)
       : [];
+  const markdownContextRef = useRef({
+    generatedFiles,
+    userPrompt,
+    messageId: message.id,
+    isLatestAssistant,
+    onActionSelect,
+    onOpenCanvas,
+    isStreaming,
+  });
+  markdownContextRef.current = {
+    generatedFiles,
+    userPrompt,
+    messageId: message.id,
+    isLatestAssistant,
+    onActionSelect,
+    onOpenCanvas,
+    isStreaming,
+  };
+
+  const markdownComponents = useMemo<Components>(
+    () => ({
+      code({ className, children, ...props }) {
+        const ctx = markdownContextRef.current;
+        const match = /language-([^\s]+)/.exec(className || '');
+        const [language = 'text', ...filenameParts] = (
+          match?.[1] ?? ''
+        ).split(':');
+        const tagSuffix = filenameParts.join(':');
+        const explicitFilename = safeGeneratedFilename(tagSuffix);
+        const rawCode = String(children).replace(/\n$/, '');
+        const isBlock = Boolean(match) || rawCode.includes('\n');
+        const normalizedLang = language.toLowerCase();
+        const isStudyDeckBlock =
+          isBlock &&
+          normalizedLang === 'json' &&
+          (isStudyDeckTag(tagSuffix) ||
+            (!tagSuffix && looksLikeStudyDeckRaw(rawCode)));
+
+        if (isStudyDeckBlock) {
+          const deckData = parseStudyDeck(rawCode, tagSuffix);
+          if (deckData) {
+            return (
+              <StudyDeck
+                key={`study-deck-${ctx.messageId}`}
+                deckKey={ctx.messageId}
+                data={deckData}
+                isLatestAssistant={ctx.isLatestAssistant}
+                onSendPrompt={ctx.onActionSelect}
+              />
+            );
+          }
+          if (ctx.isStreaming) {
+            return <StudyDeckLoadingCard key="study-deck-loading" />;
+          }
+        }
+
+        const inferredFile = ctx.generatedFiles.find(
+          (file) => file.content === rawCode
+        );
+        const filename = explicitFilename ?? inferredFile?.filename;
+        const parsedJson = tryParseGeneratedJson(rawCode);
+        const schema = inferGeneratedDocumentFilenames(
+          filename ?? null,
+          rawCode,
+          ctx.userPrompt
+        );
+        const inferredSchemaFilename =
+          schema[0] ??
+          inferGeneratedDocumentFilenames(null, rawCode, ctx.userPrompt)[0];
+        const isOfficeSchema = Boolean(
+          Array.isArray(parsedJson?.slides) ||
+          Array.isArray(parsedJson?.sheets) ||
+          Array.isArray(parsedJson?.sections)
+        );
+        const rawSvg = /^\s*(?:<\?xml[^>]*>\s*)?<svg\b/i.test(rawCode);
+        const compactFilename = filename
+          ?? inferredSchemaFilename
+          ?? (rawSvg ? 'image.svg' : undefined);
+        const compact = Boolean(
+          compactFilename && /\.(?:svg|png|xlsx|pptx|pdf|docx)$/i.test(compactFilename)
+        ) || rawSvg || isOfficeSchema;
+
+        if (isBlock) {
+          return (
+            <CodeBlock
+              language={language}
+              filename={compactFilename ?? undefined}
+              value={rawCode}
+              compact={compact}
+              onOpenCanvas={ctx.onOpenCanvas}
+            />
+          );
+        }
+
+        return (
+          <code
+            className="rounded-md bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[0.85em] text-zinc-200"
+            {...props}
+          >
+            {children}
+          </code>
+        );
+      },
+      pre({ children }) {
+        return <>{children}</>;
+      },
+      p({ children }) {
+        return <p className="leading-relaxed">{children}</p>;
+      },
+      ul({ children }) {
+        return (
+          <ul className="list-disc pl-6 space-y-1.5">{children}</ul>
+        );
+      },
+      ol({ children }) {
+        return (
+          <ol className="list-decimal pl-6 space-y-1.5">
+            {children}
+          </ol>
+        );
+      },
+      li({ children }) {
+        return <li className="leading-relaxed">{children}</li>;
+      },
+      h1({ children }) {
+        return (
+          <h1 className="text-xl font-bold text-zinc-100 mt-4 mb-2">
+            {children}
+          </h1>
+        );
+      },
+      h2({ children }) {
+        return (
+          <h2 className="text-lg font-semibold text-zinc-100 mt-3.5 mb-1.5">
+            {children}
+          </h2>
+        );
+      },
+      h3({ children }) {
+        return (
+          <h3 className="text-base font-semibold text-zinc-100 mt-3 mb-1">
+            {children}
+          </h3>
+        );
+      },
+      blockquote({ children }) {
+        return (
+          <blockquote className="border-l-2 border-blue-500/60 bg-zinc-900/60 pl-4 py-1.5 pr-3 italic text-zinc-300 rounded-r-lg">
+            {children}
+          </blockquote>
+        );
+      },
+      table({ children }) {
+        return (
+          <div className="my-3 overflow-x-auto rounded-xl border border-zinc-800">
+            <table className="w-full border-collapse text-left text-xs sm:text-sm">
+              {children}
+            </table>
+          </div>
+        );
+      },
+      thead({ children }) {
+        return (
+          <thead className="bg-zinc-900 text-zinc-200 border-b border-zinc-800">
+            {children}
+          </thead>
+        );
+      },
+      th({ children }) {
+        return (
+          <th className="px-3.5 py-2.5 font-semibold">{children}</th>
+        );
+      },
+      td({ children }) {
+        return (
+          <td className="border-t border-zinc-800/70 px-3.5 py-2 text-zinc-300">
+            {children}
+          </td>
+        );
+      },
+      a({ href, children }) {
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-400 underline underline-offset-2 hover:text-blue-300"
+          >
+            {children}
+          </a>
+        );
+      },
+      hr() {
+        return <hr className="border-zinc-800 my-4" />;
+      },
+    }),
+    []
+  );
   const htmlFile = generatedFiles.find(
     (file) =>
       file.language === 'html' ||
@@ -732,157 +1093,8 @@ export function ChatMessage({
           {answerText.trim() ? (
             <div className="markdown-body space-y-3 break-words">
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={{
-                  code({ className, children, ...props }) {
-                    const match = /language-([^\s]+)/.exec(className || '');
-                    const [language = 'text', ...filenameParts] = (
-                      match?.[1] ?? ''
-                    ).split(':');
-                    const explicitFilename = safeGeneratedFilename(
-                      filenameParts.join(':')
-                    );
-                    const rawCode = String(children).replace(/\n$/, '');
-                    const inferredFile = generatedFiles.find(
-                      (file) => file.content === rawCode
-                    );
-                    const filename = explicitFilename ?? inferredFile?.filename;
-                    const isBlock = Boolean(match) || rawCode.includes('\n');
-                    const parsedJson = tryParseGeneratedJson(rawCode);
-                    const schema = inferGeneratedDocumentFilenames(
-                      filename ?? null,
-                      rawCode,
-                      userPrompt
-                    );
-                    const inferredSchemaFilename =
-                      schema[0] ??
-                      inferGeneratedDocumentFilenames(null, rawCode, userPrompt)[0];
-                    const isOfficeSchema = Boolean(
-                      Array.isArray(parsedJson?.slides) ||
-                      Array.isArray(parsedJson?.sheets) ||
-                      Array.isArray(parsedJson?.sections)
-                    );
-                    const rawSvg = /^\s*(?:<\?xml[^>]*>\s*)?<svg\b/i.test(rawCode);
-                    const compactFilename = filename
-                      ?? inferredSchemaFilename
-                      ?? (rawSvg ? 'image.svg' : undefined);
-                    const compact = Boolean(
-                      compactFilename && /\.(?:svg|png|xlsx|pptx|pdf|docx)$/i.test(compactFilename)
-                    ) || rawSvg || isOfficeSchema;
-
-                    if (isBlock) {
-                      return (
-                        <CodeBlock
-                          language={language}
-                          filename={compactFilename ?? undefined}
-                          value={rawCode}
-                          compact={compact}
-                        />
-                      );
-                    }
-
-                    return (
-                      <code
-                        className="rounded-md bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[0.85em] text-zinc-200"
-                        {...props}
-                      >
-                        {children}
-                      </code>
-                    );
-                  },
-                  pre({ children }) {
-                    return <>{children}</>;
-                  },
-                  p({ children }) {
-                    return <p className="leading-relaxed">{children}</p>;
-                  },
-                  ul({ children }) {
-                    return (
-                      <ul className="list-disc pl-6 space-y-1.5">{children}</ul>
-                    );
-                  },
-                  ol({ children }) {
-                    return (
-                      <ol className="list-decimal pl-6 space-y-1.5">
-                        {children}
-                      </ol>
-                    );
-                  },
-                  li({ children }) {
-                    return <li className="leading-relaxed">{children}</li>;
-                  },
-                  h1({ children }) {
-                    return (
-                      <h1 className="text-xl font-bold text-zinc-100 mt-4 mb-2">
-                        {children}
-                      </h1>
-                    );
-                  },
-                  h2({ children }) {
-                    return (
-                      <h2 className="text-lg font-semibold text-zinc-100 mt-3.5 mb-1.5">
-                        {children}
-                      </h2>
-                    );
-                  },
-                  h3({ children }) {
-                    return (
-                      <h3 className="text-base font-semibold text-zinc-100 mt-3 mb-1">
-                        {children}
-                      </h3>
-                    );
-                  },
-                  blockquote({ children }) {
-                    return (
-                      <blockquote className="border-l-2 border-blue-500/60 bg-zinc-900/60 pl-4 py-1.5 pr-3 italic text-zinc-300 rounded-r-lg">
-                        {children}
-                      </blockquote>
-                    );
-                  },
-                  table({ children }) {
-                    return (
-                      <div className="my-3 overflow-x-auto rounded-xl border border-zinc-800">
-                        <table className="w-full border-collapse text-left text-xs sm:text-sm">
-                          {children}
-                        </table>
-                      </div>
-                    );
-                  },
-                  thead({ children }) {
-                    return (
-                      <thead className="bg-zinc-900 text-zinc-200 border-b border-zinc-800">
-                        {children}
-                      </thead>
-                    );
-                  },
-                  th({ children }) {
-                    return (
-                      <th className="px-3.5 py-2.5 font-semibold">{children}</th>
-                    );
-                  },
-                  td({ children }) {
-                    return (
-                      <td className="border-t border-zinc-800/70 px-3.5 py-2 text-zinc-300">
-                        {children}
-                      </td>
-                    );
-                  },
-                  a({ href, children }) {
-                    return (
-                      <a
-                        href={href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-400 underline underline-offset-2 hover:text-blue-300"
-                      >
-                        {children}
-                      </a>
-                    );
-                  },
-                  hr() {
-                    return <hr className="border-zinc-800 my-4" />;
-                  },
-                }}
+                remarkPlugins={REMARK_PLUGINS}
+                components={markdownComponents}
               >
                 {answerText}
               </ReactMarkdown>
@@ -898,33 +1110,122 @@ export function ChatMessage({
           {isStreaming && answerText.trim() && (
             <span className="inline-block ml-1 h-4 w-1.5 align-middle bg-blue-400 animate-pulse rounded-xs" />
           )}
+          {!isStreaming &&
+            !message.isError &&
+            isLatestAssistant &&
+            message.actions &&
+            message.actions.length > 0 && (
+              <div
+                aria-label="Suggested actions"
+                className="mt-3 flex flex-wrap gap-2"
+              >
+                {message.actions.slice(0, 3).map((action, actionIndex) => (
+                  <button
+                    key={`${actionIndex}-${action}`}
+                    type="button"
+                    onClick={() => onActionSelect(action)}
+                    className="inline-flex max-w-full items-center gap-2 rounded-full border border-blue-200 bg-white px-2.5 py-1.5 text-left text-xs font-medium text-zinc-700 shadow-xs transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-blue-500/25 dark:bg-zinc-900/80 dark:text-zinc-300 dark:hover:border-blue-400/60 dark:hover:bg-blue-500/10 dark:hover:text-blue-200"
+                  >
+                    <kbd className="flex h-4 min-w-4 items-center justify-center rounded border border-zinc-200 bg-zinc-100 px-1 font-mono text-[9px] text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                      {actionIndex + 1}
+                    </kbd>
+                    <span className="truncate">{action}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           {!isStreaming && !message.isError && message.text && (
-            <div className="mt-2 flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-              <button
-                type="button"
-                onClick={() => void copyMessage()}
-                aria-label="Copy response"
-                title={copyError ? 'Clipboard unavailable' : copied ? 'Copied' : 'Copy response'}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
+            <>
+              {(message.modelId || message.isCached) && (
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  {message.modelId && (
+                    <span
+                      title={`Model used: ${message.modelId}`}
+                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-1 text-[10px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400"
+                    >
+                      {message.modelComplexity === 'heavy' ? (
+                        <Sparkles className="h-3 w-3 shrink-0 text-violet-500" />
+                      ) : (
+                        <Zap className="h-3 w-3 shrink-0 text-amber-500" />
+                      )}
+                      <span className="truncate font-mono">{message.modelId}</span>
+                    </span>
+                  )}
+                  {message.isCached && (
+                    <span
+                      title={`Semantic cache hit (${Math.round((message.similarityScore ?? 0) * 100)}% similarity)`}
+                      className="inline-flex items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300"
+                    >
+                      <Zap className="h-3 w-3" />
+                      Cached
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="mt-1 flex flex-wrap items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                {isLatestAssistant && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setModifierOpen((open) => !open)}
+                      aria-expanded={modifierOpen}
+                      aria-haspopup="menu"
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Refine</span>
+                      <ChevronDown className="h-3 w-3" />
+                    </button>
+                    {modifierOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Refine response"
+                        className="absolute bottom-full left-0 z-30 mb-1 w-56 overflow-hidden rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+                      >
+                        {styleModifiers.map((modifier) => (
+                          <button
+                            key={modifier.label}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setModifierOpen(false);
+                              onStyleModifier(modifier.prompt);
+                            }}
+                            className="w-full rounded-lg px-2.5 py-2 text-left text-xs text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                          >
+                            {modifier.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
-                <span>{copyError ? 'Unavailable' : copied ? 'Copied' : 'Copy'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onRegenerate(index)}
-                aria-label="Regenerate response"
-                title="Regenerate response"
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Regenerate</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void copyMessage()}
+                  aria-label="Copy response"
+                  title={copyError ? 'Clipboard unavailable' : copied ? 'Copied' : 'Copy response'}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copyError ? 'Unavailable' : copied ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRegenerate(index)}
+                  aria-label="Regenerate response"
+                  title="Regenerate response"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{message.isCached ? 'Regenerate Fresh' : 'Regenerate'}</span>
+                </button>
+              </div>
+            </>
           )}
           {message.sources && message.sources.length > 0 && (
             <section aria-label="Sources" className="mt-3 space-y-1.5">
@@ -983,6 +1284,39 @@ export function ChatMessage({
                       {previewOpen ? 'Hide Preview' : 'Preview'}
                     </button>
                   )}
+                  {onOpenCanvas &&
+                    (() => {
+                      const canvasAsset = generatedFiles.find((file) =>
+                        /\.(?:html|svg|json|md|css|js|ts|py)$/i.test(file.filename)
+                      );
+                      if (!canvasAsset) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenCanvas({
+                              id: `asset-${message.id}-${canvasAsset.filename}`,
+                              title: canvasAsset.filename,
+                              language: canvasAsset.language,
+                              filename: canvasAsset.filename,
+                              content:
+                                htmlFile && canvasAsset.filename === htmlFile.filename
+                                  ? buildPreviewDocument(htmlFile, generatedFiles)
+                                  : canvasAsset.content,
+                              initialTab: /\.(?:html|svg|md)$/i.test(
+                                canvasAsset.filename
+                              )
+                                ? 'preview'
+                                : 'code',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-blue-500/50 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
+                        >
+                          <PanelRightOpen className="h-3.5 w-3.5" />
+                          Open in Canvas
+                        </button>
+                      );
+                    })()}
                 </div>
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5">

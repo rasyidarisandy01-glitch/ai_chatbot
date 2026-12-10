@@ -34,6 +34,7 @@ interface IncomingMessage {
 interface ChatRequestBody {
   messages?: IncomingMessage[];
   attachments?: IncomingAttachment[];
+  contextSummary?: string;
   model?: string;
   customInstruction?: string;
   memories?: unknown;
@@ -87,6 +88,7 @@ export async function POST(req: NextRequest) {
   const {
     messages,
     attachments: topLevelAttachments,
+    contextSummary,
     model,
     customInstruction,
     memories,
@@ -199,7 +201,13 @@ export async function POST(req: NextRequest) {
     };
     const baseConfig = {
       abortSignal: req.signal,
-      systemInstruction: [systemPrompt, liveSearchContext]
+      systemInstruction: [
+        systemPrompt,
+        typeof contextSummary === 'string' && contextSummary.trim()
+          ? `[Earlier Conversation Summary]:\n${contextSummary.trim()}`
+          : '',
+        liveSearchContext,
+      ]
         .filter(Boolean)
         .join('\n\n'),
       ...samplingConfig,
