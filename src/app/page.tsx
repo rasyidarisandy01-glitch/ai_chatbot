@@ -77,6 +77,12 @@ import {
   toGroundingSources,
 } from '@/lib/webSearch';
 import {
+  fetchOllamaModelsClient,
+  getOllamaNetworkErrorMessage,
+  streamOllamaChatClient,
+  summarizeOllamaClient,
+} from '@/lib/ollama';
+import {
   CUSTOM_INSTRUCTION_DEFAULT_STORAGE_KEY,
   LEGACY_CUSTOM_INSTRUCTION_STORAGE_KEY,
 } from '@/lib/corePrompt';
@@ -449,34 +455,29 @@ export default function HomePage() {
       setModelsError(null);
 
       try {
-        const endpoint =
-          targetProvider === 'ollama' ? '/api/ollama/models' : '/api/models';
-        const headers: HeadersInit = {};
-        if (targetProvider === 'gemini' && geminiKey.trim()) {
-          headers['x-gemini-api-key'] = geminiKey.trim();
+        let fetchedModels: ModelOption[];
+        if (targetProvider === 'ollama') {
+          fetchedModels = await fetchOllamaModelsClient(ollamaBaseUrl);
+        } else {
+          const headers: HeadersInit = {};
+          if (geminiKey.trim()) {
+            headers['x-gemini-api-key'] = geminiKey.trim();
+          }
+          const response = await fetch('/api/models', { headers });
+          const data = (await response.json()) as
+            | ModelOption[]
+            | { error?: string };
+          if (!response.ok) {
+            const errMsg =
+              !Array.isArray(data) && data?.error
+                ? data.error
+                : `Failed to load models (status ${response.status}).`;
+            throw new Error(errMsg);
+          }
+          fetchedModels = Array.isArray(data) ? data : [];
         }
-        if (targetProvider === 'ollama' && ollamaBaseUrl.trim()) {
-          headers['x-ollama-url'] = ollamaBaseUrl.trim();
-        }
-
-        const response = await fetch(endpoint, { headers });
-        const data = (await response.json()) as
-          | ModelOption[]
-          | { error?: string };
 
         if (requestId !== fetchRequestIdRef.current) return;
-
-        if (!response.ok) {
-          const errMsg =
-            !Array.isArray(data) && data?.error
-              ? data.error
-              : `Failed to load models (status ${response.status}).`;
-          setModels([]);
-          setModelsError(errMsg);
-          return;
-        }
-
-        const fetchedModels = Array.isArray(data) ? data : [];
         setModels(fetchedModels);
 
         if (targetProvider === 'ollama' && fetchedModels.length === 0) {
@@ -499,13 +500,18 @@ export default function HomePage() {
             })
           );
         }
-      } catch {
+      } catch (error) {
         if (requestId !== fetchRequestIdRef.current) return;
         setModels([]);
         setModelsError(
           targetProvider === 'ollama'
-            ? 'Ollama not running. Start Ollama locally to load models.'
-            : 'Unable to reach /api/models. Please check your connection.'
+            ? getOllamaNetworkErrorMessage(error) ??
+                (error instanceof Error
+                  ? error.message
+                  : 'Unable to load models from Ollama.')
+            : error instanceof Error
+              ? error.message
+              : 'Unable to reach /api/models. Please check your connection.'
         );
       } finally {
         if (requestId === fetchRequestIdRef.current) {
@@ -788,31 +794,40 @@ export default function HomePage() {
       setCompactingSessionId(sessionId);
 
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (session.provider === 'gemini' && apiKey.trim()) {
-          headers['x-gemini-api-key'] = apiKey.trim();
-        }
-        if (session.provider === 'ollama' && ollamaUrl.trim()) {
-          headers['x-ollama-url'] = ollamaUrl.trim();
-        }
-        const response = await fetch('/api/summarize', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
+        const model = session.model || pickDefaultModel(models, session.provider);
+        let summary: string | undefined;
+        if (session.provider === 'ollama') {
+          summary = await summarizeOllamaClient(ollamaUrl, {
             previousSummary: session.contextSummary,
             messages: newlyAgedMessages,
-            provider: session.provider === 'gemini' ? 'cloud' : 'local',
-            model: session.model || pickDefaultModel(models, session.provider),
-          }),
-        });
-        const result = (await response.json()) as {
-          summary?: string;
-          error?: string;
-        };
-        if (!response.ok || !result.summary?.trim()) {
-          throw new Error(result.error || 'Conversation summarization failed.');
+            model,
+          });
+        } else {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (apiKey.trim()) headers['x-gemini-api-key'] = apiKey.trim();
+          const response = await fetch('/api/summarize', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              previousSummary: session.contextSummary,
+              messages: newlyAgedMessages,
+              provider: 'cloud',
+              model,
+            }),
+          });
+          const result = (await response.json()) as {
+            summary?: string;
+            error?: string;
+          };
+          if (!response.ok) {
+            throw new Error(result.error || 'Conversation summarization failed.');
+          }
+          summary = result.summary;
+        }
+        if (!summary?.trim()) {
+          throw new Error('Conversation summarization returned an empty summary.');
         }
         setSessions((previous) =>
           previous.map((item) =>
@@ -821,7 +836,7 @@ export default function HomePage() {
             item.contextSummary === session.contextSummary
               ? {
                   ...item,
-                  contextSummary: result.summary!.trim(),
+                  contextSummary: summary.trim(),
                   summarizedCount: targetEnd,
                   updatedAt: Date.now(),
                 }
@@ -1754,59 +1769,75 @@ export default function HomePage() {
         }
       }
 
-      const endpoint =
-        targetProvider === 'ollama' ? '/api/ollama/chat' : '/api/chat';
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (targetProvider === 'gemini' && apiKey.trim()) {
-        headers['x-gemini-api-key'] = apiKey.trim();
-      }
-      if (targetProvider === 'ollama' && ollamaUrl.trim()) {
-        headers['x-ollama-url'] = ollamaUrl.trim();
-      }
+      let responseBody: ReadableStream<Uint8Array> | null;
+      if (targetProvider === 'ollama') {
+        responseBody = await streamOllamaChatClient(
+          ollamaUrl,
+          {
+            messages: historyForApi,
+            ...(contextSummary?.trim() ? { contextSummary } : {}),
+            model: targetModel,
+            customInstruction: activeSession.customInstruction,
+            reasoningEnabled: activeSession.reasoningEnabled,
+            memories: targetMemories,
+            memoryEnabled: targetMemoryEnabled,
+            voiceCall: options.voiceCall === true,
+            parameters: targetParams,
+            ...(webSearchResults.length > 0
+              ? {
+                  searchResults: webSearchResults,
+                  searchDate: webSearchDate,
+                }
+              : {}),
+          },
+          controller.signal
+        );
+      } else {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (apiKey.trim()) headers['x-gemini-api-key'] = apiKey.trim();
+        const response = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            messages: historyForApi,
+            ...(contextSummary?.trim() ? { contextSummary } : {}),
+            model: targetModel,
+            customInstruction: activeSession.customInstruction,
+            reasoningEnabled: activeSession.reasoningEnabled,
+            memories: targetMemories,
+            memoryEnabled: targetMemoryEnabled,
+            voiceCall: options.voiceCall === true,
+            parameters: targetParams,
+            ...(webSearchResults.length > 0
+              ? {
+                  searchResults: webSearchResults,
+                  searchDate: webSearchDate,
+                }
+              : {}),
+          }),
+        });
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          messages: historyForApi,
-          ...(contextSummary?.trim() ? { contextSummary } : {}),
-          model: targetModel,
-          customInstruction: activeSession.customInstruction,
-          reasoningEnabled: activeSession.reasoningEnabled,
-          memories: targetMemories,
-          memoryEnabled: targetMemoryEnabled,
-          voiceCall: options.voiceCall === true,
-          parameters: targetParams,
-          ...(webSearchResults.length > 0
-            ? {
-                searchResults: webSearchResults,
-                searchDate: webSearchDate,
-              }
-            : {}),
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = `Request failed with status ${response.status}.`;
-        try {
-          const data = (await response.json()) as { error?: string };
-          if (data?.error) {
-            errorMessage = data.error;
+        if (!response.ok) {
+          let errorMessage = `Request failed with status ${response.status}.`;
+          try {
+            const data = (await response.json()) as { error?: string };
+            if (data?.error) errorMessage = data.error;
+          } catch {
+            // Fallback to generic status message.
           }
-        } catch {
-          // Fallback to generic status message
+          throw new Error(errorMessage);
         }
-        throw new Error(errorMessage);
+        responseBody = response.body;
       }
 
-      if (!response.body) {
+      if (!responseBody) {
         throw new Error('Response stream was empty.');
       }
 
-      const reader = response.body.getReader();
+      const reader = responseBody.getReader();
       const decoder = new TextDecoder();
 
       while (true) {
@@ -1940,9 +1971,10 @@ export default function HomePage() {
       }
 
       const errorText =
-        error instanceof Error
+        getOllamaNetworkErrorMessage(error) ??
+        (error instanceof Error
           ? error.message
-          : 'Failed to generate a response. Please try again.';
+          : 'Failed to generate a response. Please try again.');
 
       setSessions((prev) =>
         prev.map((s) =>

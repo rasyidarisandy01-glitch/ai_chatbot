@@ -4,7 +4,6 @@ import {
   getGeminiErrorStatusAndMessage,
   resolveGeminiApiKey,
 } from '@/lib/gemini';
-import { isOllamaConnectionError, resolveOllamaUrl } from '@/lib/ollama';
 
 interface SummaryMessage {
   role: 'user' | 'model';
@@ -20,10 +19,9 @@ interface SummaryMessage {
 interface SummarizeRequestBody {
   previousSummary?: string;
   messages?: SummaryMessage[];
-  provider?: 'cloud' | 'local' | 'gemini' | 'ollama';
+  provider?: 'cloud' | 'gemini';
   model?: string;
   apiKey?: string;
-  ollamaUrl?: string;
 }
 
 function cleanMessageText(text: string): string {
@@ -56,18 +54,6 @@ function cleanMessages(messages: SummaryMessage[]): string {
     .slice(-40000);
 }
 
-function validOllamaUrl(value: string | undefined, request: NextRequest): string | null {
-  if (!value?.trim()) return resolveOllamaUrl(request);
-  try {
-    const url = new URL(value.trim().replace(/\/+$/, ''));
-    return url.protocol === 'http:' || url.protocol === 'https:'
-      ? url.toString().replace(/\/+$/, '')
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(request: NextRequest) {
   let body: SummarizeRequestBody;
   try {
@@ -98,8 +84,7 @@ export async function POST(request: NextRequest) {
   if (
     (body.previousSummary !== undefined &&
       typeof body.previousSummary !== 'string') ||
-    (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
-    (body.ollamaUrl !== undefined && typeof body.ollamaUrl !== 'string')
+    (body.apiKey !== undefined && typeof body.apiKey !== 'string')
   ) {
     return NextResponse.json({ error: 'Optional summary settings have invalid values.' }, { status: 400 });
   }
@@ -147,46 +132,5 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  if (provider === 'local' || provider === 'ollama') {
-    const ollamaUrl = validOllamaUrl(body.ollamaUrl, request);
-    if (!ollamaUrl) {
-      return NextResponse.json({ error: 'Invalid Ollama Base URL.' }, { status: 400 });
-    }
-    try {
-      const response = await fetch(`${ollamaUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: request.signal,
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content: prompt }],
-          stream: false,
-          options: { temperature: 0.2, num_predict: 1200 },
-        }),
-      });
-      if (!response.ok) {
-        const detail = await response.text();
-        return NextResponse.json(
-          { error: detail || `Ollama returned status ${response.status}.` },
-          { status: response.status }
-        );
-      }
-      const result = (await response.json()) as { message?: { content?: string }; error?: string };
-      const summary = result.message?.content?.trim();
-      if (!summary) {
-        return NextResponse.json(
-          { error: result.error || 'Ollama returned an empty conversation summary.' },
-          { status: 502 }
-        );
-      }
-      return NextResponse.json({ summary });
-    } catch (error) {
-      return NextResponse.json(
-        { error: isOllamaConnectionError(error) ? 'Ollama is unavailable for conversation summarization.' : 'Failed to summarize the conversation with Ollama.' },
-        { status: 503 }
-      );
-    }
-  }
-
-  return NextResponse.json({ error: 'Provider must be cloud or local.' }, { status: 400 });
+  return NextResponse.json({ error: 'Provider must be cloud.' }, { status: 400 });
 }

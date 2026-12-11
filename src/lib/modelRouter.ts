@@ -33,7 +33,7 @@ export function classifyQueryComplexity(
 }
 
 function modelSize(model: ModelOption): number | null {
-  const taggedSize = `${model.id} ${model.displayName}`.match(
+  const taggedSize = `${model.parameterSize ?? ''} ${model.id} ${model.displayName}`.match(
     /(?:^|[:\s-])(\d+(?:\.\d+)?)\s*b(?:$|[-:\s])/i
   );
   if (taggedSize) return Number(taggedSize[1]);

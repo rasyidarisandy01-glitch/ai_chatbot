@@ -7,6 +7,10 @@ export interface ModelOption {
   displayName: string;
   description: string;
   size?: number;
+  parameterSize?: string;
+  quantizationLevel?: string;
+  family?: string;
+  families?: string[];
 }
 
 export type AttachmentKind = 'image' | 'pdf' | 'text';

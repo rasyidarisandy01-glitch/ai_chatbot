@@ -16,7 +16,7 @@
 
 ## Architecture
 
-Nyx is built with **Next.js App Router**, **React**, **TypeScript**, and **Tailwind CSS**. Its server API routes connect to `@google/genai` for Gemini, Ollama's HTTP API for local models, and optional Tavily web search. The interface uses browser storage for sessions, preferences, memory, and cache; generation and previews run client-side where possible. Python code execution uses a Web Worker and Pyodide WebAssembly.
+Nyx is built with **Next.js App Router**, **React**, **TypeScript**, and **Tailwind CSS**. Its server API routes connect to `@google/genai` for Gemini and optional Tavily web search. Local Mode calls the Ollama HTTP API directly from the browser. The interface uses browser storage for sessions, preferences, memory, and cache; generation and previews run client-side where possible. Python code execution uses a Web Worker and Pyodide WebAssembly.
 
 ## AI modes and smart routing
 
@@ -30,8 +30,11 @@ Nyx is built with **Next.js App Router**, **React**, **TypeScript**, and **Tailw
 ### Local Mode — Ollama
 
 - Discovers installed local models and tags from the Ollama server.
-- Defaults to `http://localhost:11434`; set a different base URL in Ollama Settings when your server runs elsewhere.
+- Calls Ollama directly from the browser at `http://localhost:11434` by default; set a different base URL in Ollama Settings when your server runs elsewhere.
+- Works from a hosted Vercel deployment too: the browser connects to the user's own local Ollama server, not to Vercel.
 - Routes simple requests toward smaller models and heavier requests toward larger models when model size or tags make that information available.
+
+For browser access from Nyx on the web—including an HTTPS Vercel deployment—configure Ollama locally with `OLLAMA_ORIGINS="*"` and restart it. Browsers may block a request if Ollama is stopped or CORS is not enabled; Brave Shields or Safari privacy settings can also interfere. The Ollama Settings dialog includes platform-specific setup guidance. Allowing all origins broadens which websites can make browser requests to the local Ollama server.
 
 ### Zero-quota semantic cache
 
@@ -121,13 +124,13 @@ Other useful controls: `/` focuses the chat input, `Enter` sends, `Shift+Enter` 
 
 4. Open [http://localhost:3000](http://localhost:3000).
 
-To use Local Mode, start Ollama, download a model (for example, `ollama pull llama3.2`), and select it in Nyx. The Next.js server must be able to reach the configured Ollama URL.
+To use Local Mode, start Ollama, download a model (for example, `ollama pull llama3.2`), configure `OLLAMA_ORIGINS="*"` for browser access, and select the model in Nyx. The browser—not the Next.js server—connects to the configured Ollama URL.
 
 ## Deploy to Vercel
 
 Import the repository into Vercel and deploy with the detected Next.js settings. Add `GEMINI_API_KEY` under **Project Settings → Environment Variables** for the environments where you will run Nyx. Add `TAVILY_API_KEY` only if you want Tavily-backed search; otherwise the app can use DuckDuckGo search.
 
-Hosted deployments run in **Cloud Mode** with a configured Gemini API key. **Local Mode requires an Ollama server reachable by the deployed application**; `localhost` on Vercel refers to the deployment environment, not your personal computer, so the default local Ollama URL is for local development.
+Hosted deployments run in **Cloud Mode** with a configured Gemini API key. **Local Mode connects directly from each user's browser to that user's local Ollama server**, including when Nyx is hosted on Vercel. Set `OLLAMA_ORIGINS="*"` on the local Ollama installation and restart it so the browser permits the cross-origin request. In this browser-to-local setup, `localhost` refers to the user's computer, not the Vercel deployment. Browser privacy protections may still restrict access.
 
 ## Scripts
 
