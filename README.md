@@ -34,7 +34,16 @@ Nyx is built with **Next.js App Router**, **React**, **TypeScript**, and **Tailw
 - Works from a hosted Vercel deployment too: the browser connects to the user's own local Ollama server, not to Vercel.
 - Routes simple requests toward smaller models and heavier requests toward larger models when model size or tags make that information available.
 
-For browser access from Nyx on the web—including an HTTPS Vercel deployment—configure Ollama locally with `OLLAMA_ORIGINS="*"` and restart it. Browsers may block a request if Ollama is stopped or CORS is not enabled; Brave Shields or Safari privacy settings can also interfere. The Ollama Settings dialog includes platform-specific setup guidance. Allowing all origins broadens which websites can make browser requests to the local Ollama server.
+For browser access from Nyx on the web—including an HTTPS Vercel deployment—configure Ollama locally to allow browser origins. Browsers may block a request if Ollama is stopped or CORS is not enabled; Brave Shields or Safari privacy settings can also interfere. Allowing all origins broadens which websites can make browser requests to the local Ollama server.
+
+Run the matching one-line command in a terminal:
+
+- **Linux (systemd):** `sudo mkdir -p /etc/systemd/system/ollama.service.d && echo -e "[Service]\nDynamicUser=no\nProtectHome=false\nUser=$USER\nGroup=$USER\nEnvironment=\"OLLAMA_ORIGINS=*\"\nEnvironment=\"OLLAMA_MODELS=$HOME/.ollama/models\"" | sudo tee /etc/systemd/system/ollama.service.d/override.conf && sudo systemctl daemon-reload && sudo systemctl restart ollama` — Configures systemd to allow browser CORS and read models from your user folder (`~/.ollama/models`), then restarts Ollama.
+- **Linux (manual / foreground):** `sudo systemctl stop ollama 2>/dev/null; OLLAMA_ORIGINS="*" ollama serve` — Stops any background service on port 11434 first, then starts Ollama directly in your terminal.
+- **macOS:** `launchctl setenv OLLAMA_ORIGINS "*"` — Run in Terminal, then quit and reopen the Ollama menu bar app.
+- **Windows (PowerShell — permanent):** `setx OLLAMA_ORIGINS "*"; Stop-Process -Name "ollama*" -Force -ErrorAction SilentlyContinue` — Saves the environment variable and stops the running background app. Reopen Ollama from the Start Menu afterward. For a temporary session, run `Stop-Process -Name "ollama*" -Force -ErrorAction SilentlyContinue; $env:OLLAMA_ORIGINS="*"; ollama serve`.
+
+The Ollama Settings dialog includes compact OS tabs with copyable platform-specific commands.
 
 ### Zero-quota semantic cache
 
@@ -98,6 +107,9 @@ Other useful controls: `/` focuses the chat input, `Enter` sends, `Shift+Enter` 
 - Ollama installed and running for Local Mode.
 - A modern browser; Voice Call Mode requires speech API support and microphone permission.
 
+### Run it
+https://nyx-hybrid-ai.vercel.app/
+
 ### Run locally
 
 1. Install dependencies:
@@ -125,12 +137,6 @@ Other useful controls: `/` focuses the chat input, `Enter` sends, `Shift+Enter` 
 4. Open [http://localhost:3000](http://localhost:3000).
 
 To use Local Mode, start Ollama, download a model (for example, `ollama pull llama3.2`), configure `OLLAMA_ORIGINS="*"` for browser access, and select the model in Nyx. The browser—not the Next.js server—connects to the configured Ollama URL.
-
-## Deploy to Vercel
-
-Import the repository into Vercel and deploy with the detected Next.js settings. Add `GEMINI_API_KEY` under **Project Settings → Environment Variables** for the environments where you will run Nyx. Add `TAVILY_API_KEY` only if you want Tavily-backed search; otherwise the app can use DuckDuckGo search.
-
-Hosted deployments run in **Cloud Mode** with a configured Gemini API key. **Local Mode connects directly from each user's browser to that user's local Ollama server**, including when Nyx is hosted on Vercel. Set `OLLAMA_ORIGINS="*"` on the local Ollama installation and restart it so the browser permits the cross-origin request. In this browser-to-local setup, `localhost` refers to the user's computer, not the Vercel deployment. Browser privacy protections may still restrict access.
 
 ## Scripts
 

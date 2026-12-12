@@ -10,24 +10,28 @@ import {
 
 const CORS_SNIPPETS = [
   {
+    id: 'linux-systemd',
     label: 'Linux (systemd)',
-    command: 'sudo systemctl edit ollama.service',
-    detail: 'Add Environment="OLLAMA_ORIGINS=*" under [Service], then restart Ollama.',
+    command: `sudo mkdir -p /etc/systemd/system/ollama.service.d && echo -e "[Service]\\nDynamicUser=no\\nProtectHome=false\\nUser=$USER\\nGroup=$USER\\nEnvironment=\\"OLLAMA_ORIGINS=*\\"\\nEnvironment=\\"OLLAMA_MODELS=$HOME/.ollama/models\\"" | sudo tee /etc/systemd/system/ollama.service.d/override.conf && sudo systemctl daemon-reload && sudo systemctl restart ollama`,
+    detail: 'Configures systemd to allow browser CORS and read models from your user folder (~/.ollama/models), then restarts Ollama.',
   },
   {
+    id: 'linux-manual',
     label: 'Linux (manual)',
-    command: 'OLLAMA_ORIGINS="*" ollama serve',
-    detail: 'Use this instead when starting Ollama directly in a terminal.',
+    command: 'sudo systemctl stop ollama 2>/dev/null; OLLAMA_ORIGINS="*" ollama serve',
+    detail: 'Stops any background service on port 11434 first, then starts Ollama directly in your terminal.',
   },
   {
+    id: 'macos',
     label: 'macOS',
     command: 'launchctl setenv OLLAMA_ORIGINS "*"',
-    detail: 'Set this before restarting the Ollama app.',
+    detail: 'Run in Terminal, then quit and reopen the Ollama menu bar app.',
   },
   {
-    label: 'Windows (PowerShell)',
-    command: '$env:OLLAMA_ORIGINS="*"; ollama serve',
-    detail: 'For the desktop app, set OLLAMA_ORIGINS in your user environment and restart Ollama.',
+    id: 'windows',
+    label: 'Windows',
+    command: 'setx OLLAMA_ORIGINS "*"; Stop-Process -Name "ollama*" -Force -ErrorAction SilentlyContinue',
+    detail: 'Saves the environment variable and stops the running background app. Reopen Ollama from the Start Menu afterward (or run: Stop-Process -Name "ollama*" -Force -ErrorAction SilentlyContinue; $env:OLLAMA_ORIGINS="*"; ollama serve for a temporary session).',
   },
 ];
 
@@ -51,6 +55,8 @@ export function OllamaSettingsModal({
     isError: boolean;
   } | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
+  const [selectedCorsSnippetId, setSelectedCorsSnippetId] =
+    useState('linux-systemd');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -108,10 +114,10 @@ export function OllamaSettingsModal({
       aria-labelledby="ollama-settings-title"
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl shadow-black/60 overflow-hidden"
+        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <Server className="h-5 w-5 text-emerald-400" />
             <h2
@@ -131,7 +137,7 @@ export function OllamaSettingsModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto scroll-smooth p-5 pr-1">
           <p className="text-xs leading-relaxed text-zinc-400">
             Configure the base URL for your local or remote Ollama instance.
             Saved locally in your browser&apos;s{' '}
@@ -194,12 +200,39 @@ export function OllamaSettingsModal({
                 which websites can send browser requests to this local server;
                 only enable it when you understand that tradeoff.
               </p>
-              {CORS_SNIPPETS.map(({ label, command, detail }) => (
-                <div key={label} className="space-y-1.5">
+              <div
+                role="tablist"
+                aria-label="Operating system"
+                className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-900 p-1 sm:grid-cols-4"
+              >
+                {CORS_SNIPPETS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedCorsSnippetId === id}
+                    onClick={() => setSelectedCorsSnippetId(id)}
+                    className={`rounded-md px-2 py-1.5 text-[10px] font-medium transition-colors ${
+                      selectedCorsSnippetId === id
+                        ? 'bg-zinc-700 text-white'
+                        : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {CORS_SNIPPETS.filter(
+                ({ id }) => id === selectedCorsSnippetId
+              ).map(({ id, label, command, detail }) => (
+                <div
+                  key={id}
+                  role="tabpanel"
+                  aria-label={label}
+                  className="space-y-1.5"
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-zinc-300">
-                      {label}
-                    </span>
+                    <span className="text-[11px] font-medium text-zinc-300">{label}</span>
                     <button
                       type="button"
                       onClick={() => void copySnippet(label, command)}
@@ -224,17 +257,17 @@ export function OllamaSettingsModal({
           </details>
         </div>
 
-        <div className="flex items-center justify-between gap-2.5 border-t border-zinc-800 bg-zinc-950/50 px-5 py-3.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-zinc-800 bg-zinc-950/50 px-5 py-3.5 sm:flex-nowrap">
           <button
             type="button"
             onClick={() => setDraft(DEFAULT_OLLAMA_URL)}
-            className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors cursor-pointer"
+            className="flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 transition-colors cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset Default
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={onClose}
